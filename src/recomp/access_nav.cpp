@@ -86,8 +86,9 @@ constexpr u32 kNoRow = ~0u;  // a listed spot that is not in the furniture table
 constexpr u32 kStorageRoom = 14, kMasterBedroom = 33, kLaundryRoom = 5;  // name indices
 constexpr float kAimMidMax = 100.0f;
 constexpr float kAimOverhead = 550.0f;  // a floor's height
-constexpr float kAimOverheadStand = 350.0f;  // a piece is aimed at its middle, at most this far above its row
-constexpr u32 kHashMove = 0x16F7E9F, kHashSheet = 0x6E1C60, kMoveButton = 33, kMoveCloth = 37;  // furnitureinfo fields; 37 sways in the vacuum
+constexpr float kAimOverheadStand = 350.0f;
+constexpr float kAimMinStand = 110.0f;  // from 13 away (the Kitchen sink) the push to turn him did not turn him  // a piece is aimed at its middle, at most this far above its row
+constexpr u32 kHashMove = 0x16F7E9F, kHashSheet = 0x6E1C60, kMoveButton = 33, kMoveCloth = 37, kMovePlant = 34;  // furnitureinfo fields; 37 sways in the vacuum
 constexpr float kStorageWall = 2850.0f;  // x of its moving wall; the far end lies below this
 constexpr float kThrownMoved = 150.0f;  // plot again when a thrown object has gone this far
 constexpr float kDoorHeight = 275.0f;  // a door's y above its floor, at most
@@ -168,6 +169,7 @@ constexpr struct {
     {23, "a_bird", "press A, for Mario's letter"},
     {23, "a_plan", "water it for treasure"},
     {55, "okori", "ice source"},
+    {42, "tank42", "water source"},  // the second floor Washroom: water above the toilet
     {59, "o_haao", "water it for treasure"},
     {59, "o_kusa", "water it for treasure"},
     {47, "omark", "step on it to flip between the floor and the ceiling"},  // to the table with the ice medal chest
@@ -384,6 +386,10 @@ std::vector<Furniture> readFurniture(const std::string& path) {
         out.push_back({beFloat(row + x), rowY, beFloat(row + z), float(turned ? deep : wide) * 0.5f, float(turned ? wide : deep) * 0.5f, float(be32(row + sizeY)), be32(row + room), word, hidden, r, {}, why});
         out.back().aim = curtain && be32(row + room) == kMasterBedroom ? Aim::Vacuum : modelAim(be32(row + room), name);
         if (out.back().aim == Aim::None && why && std::strstr(why, "water it")) out.back().aim = Aim::Water;
+        // Every potted plant (move 34) takes water, the ones with treasure and the rest alike.
+        if (out.back().aim == Aim::None && bits(kHashMove, row) == kMovePlant) out.back().aim = Aim::Water;
+        // An element's source gives its spirits to the vacuum: the sink, the faucet, the coals, the frozen vase.
+        if (out.back().aim == Aim::None && why && (std::strstr(why, "source") || std::strstr(why, "spirits here"))) out.back().aim = Aim::Vacuum;
     }
     addCheese(path, out);
     // Several of one word in a room are numbered in table order, so Box 2 stays Box 2 wherever Luigi
@@ -921,6 +927,7 @@ std::vector<Object> furnitureObjects() {
         if (waterMe(p)) out.back().arrive = "Spray water at it with the left trigger until treasure drops: the nozzle turns to it.";
         out.back().aim = p.aim;
         out.back().aimY = p.y + std::min(p.tall * 0.5f, kAimMidMax);
+        if (p.aim != Aim::None) out.back().reach = std::max(out.back().reach, kAimMinStand);  // far enough out to turn to it
         // the walk is on the floor below it, and stops back far enough that the nozzle tilts up about 60
         // degrees rather than straight up
         if (overhead) {
@@ -1095,6 +1102,7 @@ void lockOn() {
     sAim.standX = sLuigi[0];
     sAim.standZ = sLuigi[2];
     sAim.name = targetName(sWalk.target);
+    sAim.id = sWalk.target.id;
     sAim.serial++;
     if (sWalk.target.row != kNoRow) sVisitedRows.insert(sWalk.target.row);
     if (logOn()) std::printf("[nav] end: locking on %s at %.0f,%.0f,%.0f\n", sAim.name.c_str(), sAim.x, sAim.y, sAim.z);

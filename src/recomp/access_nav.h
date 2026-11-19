@@ -37,6 +37,7 @@ struct AimLock {
     float standX = 0.0f, standZ = 0.0f;
     std::string name;
     std::uint32_t serial = 0;
+    std::uint32_t id = 0;  // the target's actor, if it has one: a spirit moves, and is followed
 };
 AimLock aimLock();
 void clearAim();

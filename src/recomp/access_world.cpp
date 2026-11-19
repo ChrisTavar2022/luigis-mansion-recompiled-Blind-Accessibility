@@ -85,6 +85,7 @@ constexpr u32 kAiPlayer = 0x950, kAiActor = 0x808;  // an AI object: which playe
 constexpr float kBossStop = 350.0f;  // Go to stops this far from a boss
 constexpr u32 kLuigiElement = 0x1184, kElementFire = 2;  // Luigi +0x1184: 2 fire, 3 water, 4 ice
 constexpr float kShiversStop = 220.0f;  // close enough for the fire to reach his candle: a guess, not measured
+constexpr float kSpiritAimReach = 150.0f;  // stand off a spirit, to vacuum it from in front
 constexpr float kDoorSprayReach = 150.0f;  // from closer the nozzle has to tilt right up
 constexpr float kDoorFireHeight = 100.0f;  // a burning door's flames, above its actor
 constexpr float kBalconyWarn = 700.0f;  // the Balcony door's guard Boo is spoken from this far
@@ -210,6 +211,7 @@ constexpr int kSprayTurnReads = 45;  // at most this long turning before the spr
 constexpr u32 kElementIce = 4;
 constexpr float kAimLeave = 200.0f;     // an aim lock holds while Luigi stays this close to where it began
 constexpr float kNozzleHeight = 100.0f; // the nozzle above his feet, for the tilt
+constexpr float kAimTurnClose = 50.0f;  // nearer, a push cannot turn him to it
 constexpr int kAimFaceReads = 80;       // at most this long turning to it on arrival
 bool sLockOtherStick = false;  // the stick that turns Luigi, as the boss lock learned it
 constexpr u32 kTypeWaiter = 56, kTypeLuggs = 44, kTypeBiff = 54;
@@ -1924,6 +1926,8 @@ bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& trigger
     fz /= facing;
     // A candle stand: its flames stand apart, so the aim goes to the nearest one still out.
     Vec at{lock.x, lock.y, lock.z};
+    // An element spirit drifts: followed while it is there.
+    if (lock.id && lock.name.find("spirit") != std::string::npos && gu::inMem1(lock.id) && rdf(lock.id + kActPos) > -20000.0f) at = rdVec(lock.id + kActPos);
     if (lock.with == nav::Aim::Fire || (lock.with == nav::Aim::Vacuum && lock.name.find("candle") != std::string::npos)) {
         const u32 state = lock.with == nav::Aim::Fire ? kCandleOut : kCandleLit;
         float best = 1e9f;
@@ -1947,7 +1951,7 @@ bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& trigger
     const u32 element = rd32(luigi + kLuigiElement);
     const u32 want = lock.with == nav::Aim::Fire ? kElementFire : lock.with == nav::Aim::Water ? kElementWater : lock.with == nav::Aim::Ice ? kElementIce : 0;
     if (!sFaced) {
-        if (!yours && off > kSprayFacing && sFaceReads++ < kAimFaceReads) {
+        if (!yours && off > kSprayFacing && dist > kAimTurnClose && sFaceReads++ < kAimFaceReads) {
             push();
             return true;
         }
@@ -2335,7 +2339,9 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
         }
     for (const Target& t : targets) {
         if (t.kind == Kind::Spirit) {
-            objects.push_back({nav::Category::Elements, t.pos.x, t.pos.y, t.pos.z, t.id, kThrownReach, t.type == kTypeFireSpirit ? "Fire spirit" : t.type == kTypeIceSpirit ? "Ice spirit" : "Water spirit"});
+            objects.push_back({nav::Category::Elements, t.pos.x, l.y, t.pos.z, t.id, kSpiritAimReach, t.type == kTypeFireSpirit ? "Fire spirit" : t.type == kTypeIceSpirit ? "Ice spirit" : "Water spirit"});
+            objects.back().aim = nav::Aim::Vacuum;  // vacuumed up for its element
+            objects.back().aimY = t.pos.y;
             continue;
         }
         nav::Category category;
