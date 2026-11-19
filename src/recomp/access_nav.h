@@ -8,6 +8,10 @@
 
 namespace recomp::access::nav {
 
+// What a target is worked with, from where Luigi stands: an element sprayed with the left trigger,
+// or the vacuum (right trigger). The walk turns him to it and locks the aim (aimLock).
+enum class Aim { None, Fire, Water, Ice, Vacuum };
+
 enum class Category { Bosses, Doors, Money, Hearts, Keys, Chests, Treasure, Toads, People, Thrown, Candles, Elements, Portraits, Instruments, Furniture, Hidden, Count };
 
 struct Object {
@@ -21,7 +25,21 @@ struct Object {
     std::uint32_t row = ~0u;  // furniture: its table row
     std::string arrive;  // said after "Near ..." on arrival: what to do there
     float frontX = 0.0f, frontZ = 0.0f;  // a chest: the way its front faces, 0,0 unknown
+    Aim aim = Aim::None;  // worked from a distance: the walk ends turned to it, locked on
+    float aimY = 0.0f;    // the height to aim at
 };
+
+// The target a walk ended at, to aim at while Luigi stays there. serial rises with each new lock.
+struct AimLock {
+    bool on = false;
+    Aim with = Aim::None;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float standX = 0.0f, standZ = 0.0f;
+    std::string name;
+    std::uint32_t serial = 0;
+};
+AimLock aimLock();
+void clearAim();
 
 // From access_world.cpp each input read, while Luigi is free to move.
 // minX..maxZ: Luigi's room. Routes stay inside it. nameIndex: the room's name index, the number the

@@ -112,6 +112,7 @@ std::vector<Field> fields() {
         flag("accessibility", "pull_objects", sSettings.accessibility.pullObjects),
         flag("accessibility", "search_aim", sSettings.accessibility.searchAim),
         flag("accessibility", "spray_aim", sSettings.accessibility.sprayAim),
+        flag("accessibility", "aim_lock", sSettings.accessibility.aimLock),
         flag("accessibility", "boss_lock", sSettings.accessibility.bossLock),
         flag("accessibility", "boss_speech", sSettings.accessibility.bossSpeech),
         flag("accessibility", "cue_ghost_lit", sSettings.accessibility.cueGhostLit),

@@ -20,6 +20,7 @@
 // doors of every room of the map and logs what it could not reach.
 #include "recomp/access_nav.h"
 
+#include "port/settings.h"
 #include "recomp/access.h"
 #include "recomp/hle.h"
 #include "recomp/menu.h"
@@ -82,7 +83,10 @@ constexpr u32 kHashName = 0x6175C6, kHashAccessName = 0xB64611, kHashCodeName = 
 constexpr float kCheeseSize = 50.0f;
 constexpr const char* kMelodyName = "Melody Pianissima";  // under Bosses, but A starts her quiz as with a person
 constexpr u32 kNoRow = ~0u;  // a listed spot that is not in the furniture table
-constexpr u32 kStorageRoom = 14, kMasterBedroom = 33;  // name indices
+constexpr u32 kStorageRoom = 14, kMasterBedroom = 33, kLaundryRoom = 5;  // name indices
+constexpr float kAimMidMax = 100.0f;
+constexpr float kAimOverhead = 550.0f;  // a floor's height
+constexpr float kAimOverheadStand = 350.0f;  // a piece is aimed at its middle, at most this far above its row
 constexpr u32 kHashMove = 0x16F7E9F, kHashSheet = 0x6E1C60, kMoveButton = 33, kMoveCloth = 37;  // furnitureinfo fields; 37 sways in the vacuum
 constexpr float kStorageWall = 2850.0f;  // x of its moving wall; the far end lies below this
 constexpr float kThrownMoved = 150.0f;  // plot again when a thrown object has gone this far
@@ -169,12 +173,36 @@ constexpr struct {
     {47, "omark", "step on it to flip between the floor and the ceiling"},  // to the table with the ice medal chest
     {63, "omark", "step on it to flip between the floor and the ceiling"},
     {66, "hundle", "press A to turn it, across the frozen sewage"},
+    {5, "sen5", "vacuum it for Mario's hat"},
+    {24, "moku", "vacuum it to rock it"},
+    {25, "heri", "vacuum it to spin it"},
+    {52, "o_sika", "vacuum it to shake it"},
 };
 
 const char* modelWhy(u32 room, const std::string& model) {
     for (const auto& w : kWhy)
         if (w.room == room && model.rfind(w.prefix, 0) == 0) return w.why;
     return nullptr;
+}
+
+// What a piece is worked with from a distance, by room name index and model prefix, from the guides:
+// the walk ends turned to it and locked on. Plants to water come from kWhy ("water it").
+constexpr struct {
+    u32 room;
+    const char* prefix;
+    Aim aim;
+} kAimModels[] = {
+    {24, "moku", Aim::Vacuum},    // the Nursery's rocking horse: vacuum it and it rocks, and Chauncey wakes
+    {8, "reizo", Aim::Vacuum},    // the Kitchen's fridge door
+    {5, "sen5", Aim::Vacuum},     // the Laundry Room's washing machine: Mario's hat
+    {25, "heri", Aim::Vacuum},    // the Twins' helicopter mobile, on the ceiling
+    {52, "o_sika", Aim::Vacuum},  // the Safari Room's deer heads, high on the wall
+};
+
+Aim modelAim(u32 room, const std::string& model) {
+    for (const auto& a : kAimModels)
+        if (a.room == room && model.rfind(a.prefix, 0) == 0) return a.aim;
+    return Aim::None;
 }
 
 const char* modelWord(const std::string& model) {
@@ -194,6 +222,7 @@ struct Furniture {
     u32 row;  // in the table, as the game's Boo records name it
     std::string label;  // its word, numbered when the room has several
     const char* why = nullptr;  // what it is for, if it matters
+    Aim aim = Aim::None;        // worked from a distance (kAimModels)
 };
 
 u32 be32(const u8* p) { return u32(p[0]) << 24 | u32(p[1]) << 16 | u32(p[2]) << 8 | p[3]; }
@@ -333,7 +362,8 @@ std::vector<Furniture> readFurniture(const std::string& path) {
         // posters. The Master Bedroom's are how Lydia is beaten (the user asked for them in Go to).
         const bool curtain = name == "(null)" && bits(kHashMove, row) == kMoveCloth && beFloat(row + z) <= -1310.0f && beFloat(row + z) >= -1350.0f &&
                              path.find("map2") != std::string::npos;
-        const char* word = name != "(null)" ? modelWord(name)
+        const bool washer = be32(row + room) == kLaundryRoom && name.rfind("sen5", 0) == 0;  // modelWord would say Sink
+        const char* word = washer ? "Washing machine" : name != "(null)" ? modelWord(name)
                            : curtain ? "Window curtain"
                            : mouseHole ? "Mouse hole"
                            : button ? (bits(kHashSheet, row) != 0 ? "Wall button behind the Danger poster" : "Wall button")
@@ -352,6 +382,8 @@ std::vector<Furniture> readFurniture(const std::string& path) {
         const float rowY = name.rfind("o_sando", 0) == 0 ? std::max(beFloat(row + y) - float(be32(row + sizeY)), 0.0f) : beFloat(row + y);
         const char* why = curtain && be32(row + room) == kMasterBedroom ? "vacuum it to let in a draft, so Lydia gets up" : modelWhy(be32(row + room), name);
         out.push_back({beFloat(row + x), rowY, beFloat(row + z), float(turned ? deep : wide) * 0.5f, float(turned ? wide : deep) * 0.5f, float(be32(row + sizeY)), be32(row + room), word, hidden, r, {}, why});
+        out.back().aim = curtain && be32(row + room) == kMasterBedroom ? Aim::Vacuum : modelAim(be32(row + room), name);
+        if (out.back().aim == Aim::None && why && std::strstr(why, "water it")) out.back().aim = Aim::Water;
     }
     addCheese(path, out);
     // Several of one word in a room are numbered in table order, so Box 2 stays Box 2 wherever Luigi
@@ -756,6 +788,7 @@ struct Walk {
     int faceReads = 0, waitReads = 0;  // turning to face it, then waiting for its scene after A
     int lootBefore = -1;  // what lay around the chest before the first A; more later means it opened
 } sWalk;
+AimLock sAim;  // the target the last walk locked on (lockOn)
 
 bool sOpen = false, sFocus = false;
 
@@ -864,7 +897,9 @@ std::vector<Object> furnitureObjects() {
     }
     if (!nav || nav->map != int(sMap)) return out;
     for (const Furniture& p : nav->furniture) {
-        if (p.room != sRoomNameIndex || !shown(p) || std::abs(p.y - sLuigi[1]) > kLevelGap) continue;
+        // What is aimed at may hang high above him (the Twins' mobile, 490 up): listed up to a floor above.
+        const bool overhead = p.aim != Aim::None && p.y > sLuigi[1] && p.y - sLuigi[1] < kAimOverhead;
+        if (p.room != sRoomNameIndex || !shown(p) || (std::abs(p.y - sLuigi[1]) > kLevelGap && !overhead)) continue;
         // An emblem is a flat tile to step onto, not something to stand beside: the walk goes on to
         // its centre, and the flip ends it (drive).
         const bool emblem = std::strcmp(p.word, "Emblem") == 0;
@@ -884,6 +919,14 @@ std::vector<Object> furnitureObjects() {
         if (p.why && !stale) note = note.empty() ? p.why : std::string(p.why) + ", " + note;
         out.push_back({Category::Furniture, p.x, p.y, p.z, 0, reach, p.label, false, note, p.row});
         if (waterMe(p)) out.back().arrive = "Spray water at it with the left trigger until treasure drops: the nozzle turns to it.";
+        out.back().aim = p.aim;
+        out.back().aimY = p.y + std::min(p.tall * 0.5f, kAimMidMax);
+        // the walk is on the floor below it, and stops back far enough that the nozzle tilts up about 60
+        // degrees rather than straight up
+        if (overhead) {
+            out.back().y = sLuigi[1];
+            out.back().reach = std::max(reach, std::min((p.y - sLuigi[1]) * 0.6f, kAimOverheadStand));
+        }
         if (p.hidden && !sSearched.count(&p)) out.push_back({Category::Hidden, p.x, p.y, p.z, 0, reach, std::string(p.hidden) + " in the " + lowerFirst(p.label), false, note, p.row});
     }
     for (const Plaque& p : nav->plaques) {
@@ -963,6 +1006,7 @@ void chestSide() {
 
 void startWalk(const Object& o) {
     sWalk = Walk{};
+    sAim.on = false;
     sWalk.on = true;
     sWalk.target = o;
     // Test aid LM_ACCESS_GOTO=x,y,z[;x,y,z...]: each pick walks to the next spot instead, the last one
@@ -1040,6 +1084,23 @@ void startPlan() {
     runJob(job);
 }
 
+// The walk is at something worked from a distance: it ends there, and the aim is locked on it. The
+// turn to face it and "Locked on" come from access_world.cpp (aimFrame), which knows his facing.
+void lockOn() {
+    sAim.on = true;
+    sAim.with = sWalk.target.aim;
+    sAim.x = sWalk.target.x;
+    sAim.y = sWalk.target.aimY;
+    sAim.z = sWalk.target.z;
+    sAim.standX = sLuigi[0];
+    sAim.standZ = sLuigi[2];
+    sAim.name = targetName(sWalk.target);
+    sAim.serial++;
+    if (sWalk.target.row != kNoRow) sVisitedRows.insert(sWalk.target.row);
+    if (logOn()) std::printf("[nav] end: locking on %s at %.0f,%.0f,%.0f\n", sAim.name.c_str(), sAim.x, sAim.y, sAim.z);
+    sWalk.on = false;
+}
+
 void finish(const std::string& text, bool interrupt) {
     if (logOn()) std::printf("[nav] end: %s\n", text.c_str());
     sWalk.on = false;
@@ -1047,6 +1108,16 @@ void finish(const std::string& text, bool interrupt) {
 }
 
 }  // namespace
+
+AimLock aimLock() {
+    std::lock_guard lk(sM);
+    return sAim;
+}
+
+void clearAim() {
+    std::lock_guard lk(sM);
+    sAim.on = false;
+}
 
 void publish(const std::vector<Object>& objects, float x, float y, float z, u32 map, u32 room, u32 nameIndex, float minX, float minZ,
              float maxX, float maxZ) {
@@ -1113,11 +1184,27 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
         int wait = 0, category = 0;
         if (std::sscanf(v, "%d:%d", &wait, &category) == 2 && !sWalk.on && ++sReads >= wait) {
             sReads = wait - 300;
+            // LM_ACCESS_TEST_WALK_SEQ=<category>[/<name start>],...: one per walk, the last again after.
+            std::string seqName;
+            if (const char* seq = std::getenv("LM_ACCESS_TEST_WALK_SEQ")) {
+                static int sWalkNo = 0;
+                std::vector<std::string> steps;
+                std::string all = seq;
+                for (size_t pos = 0; pos <= all.size();) {
+                    const size_t comma = std::min(all.find(',', pos), all.size());
+                    steps.push_back(all.substr(pos, comma - pos));
+                    pos = comma + 1;
+                }
+                const std::string step = steps[std::min<size_t>(sWalkNo++, steps.size() - 1)];
+                category = std::atoi(step.c_str());
+                if (const size_t slash = step.find('/'); slash != std::string::npos) seqName = step.substr(slash + 1);
+            }
             const std::vector<Object> list = listObjects();
             for (const Object& o : list) std::printf("[menu] %d: %s, %s%s\n", int(o.category), targetName(o).c_str(), describe(o).c_str(), o.note.empty() ? "" : (", " + o.note).c_str());
             for (const Object& o : list)
-                if (int(o.category) == category && (o.note.empty() || std::getenv("LM_ACCESS_TEST_WALK_NAME")) && (!o.open) == (std::getenv("LM_ACCESS_TEST_WALK_OPEN") == nullptr) &&
-                    (!std::getenv("LM_ACCESS_TEST_WALK_NAME") || targetName(o).rfind(std::getenv("LM_ACCESS_TEST_WALK_NAME"), 0) == 0)) {
+                if (int(o.category) == category && (o.note.empty() || std::getenv("LM_ACCESS_TEST_WALK_NAME") || !seqName.empty()) && (!o.open) == (std::getenv("LM_ACCESS_TEST_WALK_OPEN") == nullptr) &&
+                    (!std::getenv("LM_ACCESS_TEST_WALK_NAME") || targetName(o).rfind(std::getenv("LM_ACCESS_TEST_WALK_NAME"), 0) == 0) &&
+                    (seqName.empty() || targetName(o).rfind(seqName, 0) == 0)) {
                     startWalk(o);
                     break;
                 }
@@ -1269,6 +1356,10 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
     }
     if (sWalk.target.reach > 0.0f && (toTarget < sWalk.target.reach || sWalk.next >= sWalk.route.size() || sWalk.arrived)) {
         stickX = stickY = 0;
+        if (sWalk.target.aim != Aim::None && port::settings().accessibility.aimLock) {
+            lockOn();
+            return false;
+        }
         // On an emblem: stand still while it flips him (the check above ends the walk then).
         if (targetName(sWalk.target).rfind("Emblem", 0) == 0 && ++sWalk.flipWait < kFlipWaitReads) return true;
         if (sWalk.target.category == Category::Candles) {

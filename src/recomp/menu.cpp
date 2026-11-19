@@ -800,6 +800,9 @@ void accessibilityTab() {
             sDirty |= ImGui::Checkbox("Easier boss hits", &a.easierBossHits);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("A ball or other object you throw is steered into the boss when it passes near. Turn this off for the original, harder game.");
+            sDirty |= ImGui::Checkbox("Lock on after Go to", &a.aimLock);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("Walking with Go to to something you aim at, such as a candle, a burning door, a plant, the rocking horse or the fridge, ends with Luigi turned to it and \"Locked on\" said. While you stay there, the left trigger sprays it, or the right trigger vacuums it, aimed for you. Moving the left stick yourself takes over.");
             sDirty |= ImGui::Checkbox("Water aims for you", &a.sprayAim);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Spray water with the left trigger near a plant, the Boneyard's sprout or a burning door in front of you, and the nozzle turns to it. Moving the right stick yourself takes over.");

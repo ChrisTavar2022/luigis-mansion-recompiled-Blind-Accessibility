@@ -16,6 +16,10 @@ Where a blind player can get stuck, from the guides (IGN's area pages, Super Mar
 - Floor and ceiling emblems (Tea Room, Cellar): under Furniture in Go to; the walk says where the flip put you (2026-11-18). Open: one Cellar floor emblem is out of the route's reach.
 - Walks that stall against something now end "Blocked" instead of pushing forever (2026-11-18).
 
+## Aiming
+
+- Go to now ends at anything worked from a distance with Luigi turned to it and "Locked on" said, and the trigger then aims for you: candles (fire, flame by flame), the Parlor's candles, burning doors, plants and the sprout (water), the rocking horse, fridge, washing machine, Twins' mobile, Safari deer heads and Lydia's curtain (vacuum). Built 2026-11-18; candles, burning door and fridge confirmed in tests. Open: confirm the mobile and the deer heads react in play; more targets as they come up (the Sealed Room's mirror cloth, the Bathroom's curtain, the Secret Altar's chandelier).
+
 ## Doors the Boos seal
 
 - The Balcony (20 Boos) and the Secret Altar (40 Boos): the Go to menu says "sealed by the Boos until you have caught 20, you have 3" on that door until you have been through, and coming within 700 of the Balcony door with fewer than 20 says once a game that a Boo guards it and sends you back to the Foyer, with the count (2026-11-18, tested). Without it, Luigi is held there and loses health a point at a time, with nothing spoken.

@@ -75,6 +75,7 @@ constexpr u32 kCandleLit = 1, kCandleFlicker = 2, kCandleOut = 4;
 constexpr u32 kParlor = 35;  // name index: its observer brings the ghosts when every candle is out (cond_type 10)
 constexpr float kParlorPortrait = -2500.0f;  // z: the two stands by the portrait lie beyond this, and only they matter
 constexpr float kStandGap = 160.0f, kCandleReach = 230.0f;
+constexpr float kCandleAimReach = 120.0f;  // fire lit a stand from 119 away, but only one flame of another from 196 to 222
 constexpr u32 kParticleMgr = 0x803D990C, kMgrGroup = 0xAB4, kGroupList = 0x2A0, kEmNext = 0x20C, kEmOwner = 0xC4;
 constexpr int kShotMs = 3000;
 constexpr float kShotReach = 900.0f, kShotStep = 45.0f;  // near this, it moves this far each read
@@ -84,6 +85,8 @@ constexpr u32 kAiPlayer = 0x950, kAiActor = 0x808;  // an AI object: which playe
 constexpr float kBossStop = 350.0f;  // Go to stops this far from a boss
 constexpr u32 kLuigiElement = 0x1184, kElementFire = 2;  // Luigi +0x1184: 2 fire, 3 water, 4 ice
 constexpr float kShiversStop = 220.0f;  // close enough for the fire to reach his candle: a guess, not measured
+constexpr float kDoorSprayReach = 150.0f;  // from closer the nozzle has to tilt right up
+constexpr float kDoorFireHeight = 100.0f;  // a burning door's flames, above its actor
 constexpr float kBalconyWarn = 700.0f;  // the Balcony door's guard Boo is spoken from this far
 constexpr float kLockCatch = 900.0f;  // a ball nearer than this comes before the boss
 constexpr u64 kLockSayMs = 8000;
@@ -204,6 +207,10 @@ constexpr u32 kTypeSeed = 235, kTypeKareki = 238;  // the Boneyard's sprout: see
 constexpr u32 kElementWater = 3;
 constexpr float kSprayReach = 600.0f, kSprayFacing = 0.15f, kSprayPush = 100.0f;  // within, radians off before it sprays, stick push
 constexpr int kSprayTurnReads = 45;  // at most this long turning before the spray goes anyway
+constexpr u32 kElementIce = 4;
+constexpr float kAimLeave = 200.0f;     // an aim lock holds while Luigi stays this close to where it began
+constexpr float kNozzleHeight = 100.0f; // the nozzle above his feet, for the tilt
+constexpr int kAimFaceReads = 80;       // at most this long turning to it on arrival
 bool sLockOtherStick = false;  // the stick that turns Luigi, as the boss lock learned it
 constexpr u32 kTypeWaiter = 56, kTypeLuggs = 44, kTypeBiff = 54;
 constexpr u32 kCourtyard = 23, kFlagWellOpen = 27;  // event 19, down the well, waits on flag 27 (jmp/eventinfo)
@@ -1890,6 +1897,122 @@ void sprayAim(u32 luigi, const Vec& l, const std::vector<Vec>& spots, u16& butto
     }
 }
 
+// A Go to walk that ended at something worked from a distance (candles, burning doors, plants, the
+// rocking horse, the fridge...; nav::Aim): Luigi turns to face it, "Locked on" says so and which
+// trigger works it, and while he stays there that trigger keeps him turned to it with the nozzle
+// tilted to its height. True while a lock is held, so the plain water aim stays out of it.
+bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& triggerRight, s8& stickX, s8& stickY, s8& substickX, s8& substickY) {
+    if (!port::settings().accessibility.aimLock) return false;
+    const nav::AimLock lock = nav::aimLock();
+    static u32 sSerial = 0;
+    static bool sFaced = false;
+    static int sFaceReads = 0, sTurnReads = 0;
+    if (!lock.on) return false;
+    if (lock.serial != sSerial) {
+        sSerial = lock.serial;
+        sFaced = false;
+        sFaceReads = 0;
+    }
+    if (std::hypot(l.x - lock.standX, l.z - lock.standZ) > kAimLeave) {
+        nav::clearAim();
+        return false;
+    }
+    float fx = rdf(luigi + kFacing), fz = rdf(luigi + kFacing + 8);
+    const float facing = std::hypot(fx, fz);
+    if (facing < 1e-3f) return true;
+    fx /= facing;
+    fz /= facing;
+    // A candle stand: its flames stand apart, so the aim goes to the nearest one still out.
+    Vec at{lock.x, lock.y, lock.z};
+    if (lock.with == nav::Aim::Fire || (lock.with == nav::Aim::Vacuum && lock.name.find("candle") != std::string::npos)) {
+        const u32 state = lock.with == nav::Aim::Fire ? kCandleOut : kCandleLit;
+        float best = 1e9f;
+        for (const Candle& c : candles())
+            if (c.state == state && flatDistance(c.pos, Vec{lock.x, 0.0f, lock.z}) < kStandGap && flatDistance(c.pos, l) < best) {
+                best = flatDistance(c.pos, l);
+                at = c.pos;
+            }
+    }
+    const float dx = at.x - l.x, dz = at.z - l.z, dist = std::max(std::hypot(dx, dz), 1.0f);
+    const float off = std::acos(std::clamp((fx * dx + fz * dz) / dist, -1.0f, 1.0f));
+    const float cross = (fx * dz - fz * dx) / dist;
+    const s8 tilt = s8(std::clamp((at.y - l.y - kNozzleHeight) / dist * 500.0f, -127.0f, 127.0f));
+    const Vec camRight{rdf(kCamera + kCamViewMtx), 0.0f, rdf(kCamera + kCamViewMtx + 8)};
+    auto push = [&] {  // a light push of the left stick turns him toward it
+        const float way = kSprayPush / dist;
+        stickX = s8(std::clamp((dx * camRight.x + dz * camRight.z) * way, -127.0f, 127.0f));
+        stickY = s8(std::clamp((dx * camRight.z - dz * camRight.x) * way, -127.0f, 127.0f));
+    };
+    const bool yours = std::abs(int(stickX)) + std::abs(int(stickY)) > kLockIdle;
+    const u32 element = rd32(luigi + kLuigiElement);
+    const u32 want = lock.with == nav::Aim::Fire ? kElementFire : lock.with == nav::Aim::Water ? kElementWater : lock.with == nav::Aim::Ice ? kElementIce : 0;
+    if (!sFaced) {
+        if (!yours && off > kSprayFacing && sFaceReads++ < kAimFaceReads) {
+            push();
+            return true;
+        }
+        sFaced = true;
+        const char* trigger = lock.with == nav::Aim::Vacuum ? "Hold the right trigger to vacuum it."
+                              : element == want ? (want == kElementFire ? "Hold the left trigger to spray fire." : want == kElementWater ? "Hold the left trigger to spray water." : "Hold the left trigger to spray ice.")
+                              : want == kElementFire ? "It needs fire, and you have none now."
+                              : want == kElementWater ? "It needs water, and you have none now."
+                                                      : "It needs ice, and you have none now.";
+        std::string name = lock.name;
+        if (!name.empty()) name[0] = char(std::tolower(static_cast<unsigned char>(name[0])));
+        say("Locked on the " + name + ". " + trigger);
+        log("[access] locked on %s, %.2f off after %d reads, %.0f away, %.0f up", lock.name.c_str(), off, sFaceReads, dist, lock.y - l.y);
+        return true;
+    }
+    if (yours) return true;  // the player steers; the lock stays for the next press
+    // Test aid LM_ACCESS_TEST_AIM_HOLD=<reads>: once locked on, holds the lock's trigger that long.
+    if (const char* v = std::getenv("LM_ACCESS_TEST_AIM_HOLD")) {
+        static u32 sHeldFor = 0;
+        static int sHeld = 0;
+        if (sHeldFor != lock.serial) {
+            sHeldFor = lock.serial;
+            sHeld = 0;
+        }
+        if (sHeld++ < std::atoi(v)) {
+            if (lock.with == nav::Aim::Vacuum) {
+                button |= PAD_TRIGGER_R;
+                triggerRight = 255;
+            } else {
+                button |= PAD_TRIGGER_L;
+                triggerLeft = 255;
+            }
+        }
+    }
+    if (lock.with == nav::Aim::Vacuum) {
+        if (!(button & PAD_TRIGGER_R) && triggerRight <= kTriggerPressed) return true;
+        // While the vacuum runs, the right stick turns him and tilts the nozzle.
+        substickX = s8(off > 1.5f ? (cross < 0.0f ? -127.0f : 127.0f) : std::clamp(cross * 400.0f, -127.0f, 127.0f));
+        substickY = tilt;
+        return true;
+    }
+    const bool left = (button & PAD_TRIGGER_L) || triggerLeft > kTriggerPressed;
+    if (!left) {
+        sTurnReads = 0;
+        return true;
+    }
+    if (element != want) return true;
+    substickY = tilt;
+    // Neither stick turns him while he sprays: the spray waits while he turns, then goes.
+    if (off > kSprayFacing && sTurnReads < kSprayTurnReads) {
+        sTurnReads++;
+        button &= u16(~PAD_TRIGGER_L);
+        triggerLeft = 0;
+        push();
+    } else {
+        sTurnReads = kSprayTurnReads;
+    }
+    static u64 sLogAt = 0;
+    if (std::getenv("LM_ACCESS_WORLD_LOG") && SDL_GetTicks() - sLogAt > 500) {
+        sLogAt = SDL_GetTicks();
+        std::printf("[world] aim lock %s: %.2f off, %.0f away, tilt %d\n", lock.name.c_str(), off, dist, tilt);
+    }
+    return true;
+}
+
 // Bogmire's shadows dodge about, and must be held in the suction until they grow: with the vacuum
 // running, the nearest one in front of Luigi drifts toward the nozzle (the user: "a little easier").
 void pullShadow(u32 luigi, const Vec& l, const std::vector<Target>& targets, u16 button, u8 triggerRight) {
@@ -2205,7 +2328,11 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
     const std::vector<Stand> stands = candleStands(room);
     if (watchCandles(room, nameIndex, stands)) noticeCue(Cue::Candle);  // the notice channel is played from the render thread
     for (const Stand& s : stands)
-        if (nameIndex == kParlor ? !cleared && s.lit > 0 && s.pos.z < kParlorPortrait : s.out > 0) objects.push_back({nav::Category::Candles, s.pos.x, l.y, s.pos.z, s.key, kCandleReach, nameIndex == kParlor ? "Lit candle stand" : "Unlit candle stand"});  // the flames are high up; the walk is on the floor
+        if (nameIndex == kParlor ? !cleared && s.lit > 0 && s.pos.z < kParlorPortrait : s.out > 0) {
+            objects.push_back({nav::Category::Candles, s.pos.x, l.y, s.pos.z, s.key, kCandleAimReach, nameIndex == kParlor ? "Lit candle stand" : "Unlit candle stand"});  // the flames are high up; the walk is on the floor
+            objects.back().aim = nameIndex == kParlor ? nav::Aim::Vacuum : nav::Aim::Fire;  // the Parlor's are vacuumed out
+            objects.back().aimY = s.pos.y;  // the flames
+        }
     for (const Target& t : targets) {
         if (t.kind == Kind::Spirit) {
             objects.push_back({nav::Category::Elements, t.pos.x, t.pos.y, t.pos.z, t.id, kThrownReach, t.type == kTypeFireSpirit ? "Fire spirit" : t.type == kTypeIceSpirit ? "Ice spirit" : "Water spirit"});
@@ -2288,7 +2415,9 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
                     name = door.size() > 5 && door.compare(door.size() - 5, 5, " door") == 0 ? "Burning door to the " + door.substr(0, door.size() - 5) : "Burning door";
                 }
             const u32 element = rd32(luigi + kLuigiElement);
-            nav::Object o{nav::Category::Elements, p.x, l.y, p.z, a, kThrownReach, name};
+            nav::Object o{nav::Category::Elements, p.x, l.y, p.z, a, kDoorSprayReach, name};
+            o.aim = nav::Aim::Water;
+            o.aimY = p.y + kDoorFireHeight;
             o.arrive = element == 3 ? "Face the door and spray water at it with the left trigger until the fire is out."
                                     : "The fire needs water. Take water from the sink: after the water medal it is under Elements.";
             objects.push_back(o);
@@ -2310,6 +2439,8 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
             sproutPos = {p.x, p.y + 40.0f, p.z};
             const bool water = rd32(luigi + kLuigiElement) == kElementWater;
             nav::Object o{nav::Category::Furniture, p.x, l.y, p.z, 0, 160.0f, "Sprout"};
+            o.aim = nav::Aim::Water;
+            o.aimY = p.y + 40.0f;
             o.arrive = water ? "Spray water at it with the left trigger: the nozzle turns to it. Water it again after each boss." : "It needs water: the faucet beside it is the water source.";
             objects.push_back(o);
         }
@@ -2642,7 +2773,8 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
         for (const nav::Object& o : objects)
             if (o.category == nav::Category::Elements && o.name.rfind("Burning door", 0) == 0) spots.push_back({o.x, l.y + 100.0f, o.z});
         if (sprout) spots.push_back(sproutPos);
-        if (!walking) sprayAim(luigi, l, spots, button, triggerLeft, stickX, stickY, substickY);
+        const bool locked = !walking && aimFrame(luigi, l, button, triggerLeft, triggerRight, stickX, stickY, substickX, substickY);
+        if (!walking && !locked) sprayAim(luigi, l, spots, button, triggerLeft, stickX, stickY, substickY);
     }
     if (rd32(kCurMap) != kMansionMap) sBooManager = 0;  // it goes with the map
     {

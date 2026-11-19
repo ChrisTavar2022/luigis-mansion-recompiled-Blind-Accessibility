@@ -385,6 +385,7 @@ struct AccessibilitySettings {
     bool shadowPull = true;
     bool pullObjects = true;  // in fights, a ball in front of the running vacuum drifts into it
     bool searchAim = true;
+    bool aimLock = true;  // a Go to walk to a candle, burning door, plant or the like ends turned to it, locked on
     bool sprayAim = true;  // spraying water turns the nozzle to the plant, sprout or burning door in front  // the search view turns to the cheese, mouse hole, telescope, crystal ball or mirror in the room  // Bogmire's shadows in front of the running vacuum drift into it
     bool bossLock = true;        // with the vacuum on, the nozzle turns to the boss or its ball, and a throw goes at the boss
     bool bossSpeech = true;  // says what is happening in a boss fight
