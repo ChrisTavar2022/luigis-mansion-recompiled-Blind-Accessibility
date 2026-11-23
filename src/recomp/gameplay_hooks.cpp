@@ -235,13 +235,18 @@ void callLuigiMessage(Ctx& c) {
         hpOrig = rds16(luigi + 0xFC);
         wr16(luigi + 0xFC, u32(scaleDown(hpOrig, k)) & 0xFFFF);
     }
-    // The handler clears the message, so its type is read first. The list it adds to is the surer word.
-    const u32 caughtBefore = id == 21 && inMem1(luigi) ? rd32(luigi + 0x11EC) : 0;
+    // Message 21: a ghost's catch, but also keys, hearts and other items, and its data has no type
+    // (+0x68 reads 0). Ghost catches are said from the capture list as it grows (access_world.cpp,
+    // worldFrame). A Boo's catch sets its bit among Luigi's Boo bits in this handler: a Boo count that
+    // rose is a Boo caught.
     const u32 typeBefore = id == 21 && inMem1(data) ? rd32(data + 0x68) : 0;
+    const int boosBefore = id == 21 ? access::boosCaught() : -1;
     callOriginal(c, "fn_800AEEA8");
     if (id == 21) {
-        const u32 count = inMem1(luigi) ? rd32(luigi + 0x11EC) : 0;
-        access::ghostCaught(count > caughtBefore && count <= 64 ? rd32(luigi + 0x11F0 + (count - 1) * 4) : typeBefore);
+        const int boosAfter = access::boosCaught();
+        if (std::getenv("LM_ACCESS_WORLD_LOG"))
+            log("[access] capture message: +68 %u, Boos %d -> %d, list %u", typeBefore, boosBefore, boosAfter, inMem1(luigi) ? rd32(luigi + 0x11EC) : 0);
+        if (boosBefore >= 0 && boosAfter > boosBefore) access::booCaught(boosAfter);
     }
     if (rank) wr16(luigi + 0xFC, u32(hpOrig) & 0xFFFF);
     if (field) wr32(field, fieldOrig);
@@ -360,7 +365,7 @@ HLE(fn_800C0F08) {
     cooptest::onMessage(self, msg);                // coop_test.cpp test aids (AI objects of the map)
     if (inMem1(self)) ghostlights::onCharacterEvent(rd32(self + 0x808), msg, self, c.r[4]);  // ghost_lights.cpp
     if (msg == 2 && inMem1(self)) enh::onGhostInBeam(rd32(self + 0x808));  // realistic flashlight flare
-    access::ghostMessage(msg);
+    access::ghostMessage(msg, inMem1(self) ? rd32(self + 0x808) : 0);
     callOriginal(c, "fn_800C0F08");
     if (msg == 21 && inMem1(self) && ghostlights::testForceLit(rd32(self + 0x808))) c.r[3] = 1;  // LM_GHOST_HUNT_BEAM
     if ((msg != 6 && msg != 7) || !inMem1(self)) return;

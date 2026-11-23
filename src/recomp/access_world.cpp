@@ -55,6 +55,7 @@ constexpr u32 kActType = 0x3C, kActFlags = 0x40, kActPos = 0x44, kActRoom = 0xB4
 constexpr u32 kActHidden = 0x6100;  // +0x40 bits the game's ghost draw pass skips
 constexpr u32 kTypeBanana = 168, kTypeGhostHeart = 62;
 constexpr u32 kTypeFireSpirit = 114, kTypeIceSpirit = 115, kTypeWaterSpirit = 116;
+constexpr float kSpiritFloor = 500.0f;  // a spirit by position: this near Luigi's height (they float up to 320 above the floor)
 constexpr float kFakeDoorWarn = 220.0f;
 constexpr float kKeyTaken = 250.0f;
 constexpr u32 kRoomTable = 0x804D8170;
@@ -80,6 +81,7 @@ constexpr u32 kParticleMgr = 0x803D990C, kMgrGroup = 0xAB4, kGroupList = 0x2A0, 
 constexpr int kShotMs = 3000;
 constexpr float kShotReach = 900.0f, kShotStep = 45.0f;  // near this, it moves this far each read
 constexpr float kLockShotReach = 5000.0f;  // with the lock on: the whole arena
+constexpr float kMoonShotStep = 120.0f;  // a meteor thrown at the moon is carried this far each read
 constexpr u32 kNozzleDir = 0x10FC;  // Luigi: where the nozzle points, while the vacuum runs; what a thrown object flies along
 constexpr u32 kAiPlayer = 0x950, kAiActor = 0x808;  // an AI object: which player holds it, its actor
 constexpr float kBossStop = 350.0f;  // Go to stops this far from a boss
@@ -107,7 +109,10 @@ constexpr float kThrownNotice = 900.0f;  // what is thrown from further off is n
 constexpr u32 kBallRoom = 10, kRecRoom = 22, kNursery = 24, kNanasRoom = 46, kBilliardsRoom = 12, kObservatory = 41;  // name indices
 constexpr u32 kTypeMeteor = 228, kTypeMarioStar = 189;
 constexpr float kStarReach = 1500.0f;  // Mario's star counts from this close: only the path of light comes this near
+constexpr float kPullRight = 0.8f;  // the pull guide: the stick within about 35 degrees of straight away from the ghost
+constexpr u32 kTypeBoo = 222, kTypeBigBoo = 214;  // telesa, and bmtelesa (Boolossus' Boos)
 constexpr u32 kFishedGhost = 0x11A0;  // Luigi: the ghost on the vacuum, which drags him
+constexpr u32 kGhostHealth = 0xFC;   // a ghost's or boss's health, s16: the number the game shows over it on the vacuum
 constexpr u32 kGrainTimer = 0x48, kHeartLife = 0x1AC;
 constexpr s32 kKeepTimer = 300;  // game frames: above where an item starts to fade
 constexpr u32 kSearchView = 0x804D8160;  // byte: the Game Boy Horror's search view is up
@@ -141,7 +146,7 @@ bool kindOf(u32 type, Kind& k) {
 // shadows, 215 and 216 icicles, 219 ice, 231 Bowser's bomb.
 bool isThrown(u32 type) {
     switch (type) {
-    case 65: case 66: case 67: case 68: case 69: case 149: case 150: case 155: case 156: case 157:
+    case 65: case 66: case 67: case 68: case 69: case 72: case 73: case 74: case 149: case 150: case 155: case 156: case 157:
     case 158: case 159: case 160: case 161: case 167: case 170: case 171: case 172: case 211: case 212: case 215: case 216: case 219: case 228: case 231:
         return true;
     default:
@@ -157,6 +162,8 @@ const char* thrownWord(u32 type) {
     case 156: return "Toy plane";
     case 157: return "Bone";
     case 158: case 159: case 160: case 161: return "Billiard ball";
+    case 72: case 73: return "Bowling ball";
+    case 74: return "Bomb";
     case 167: return "Wind-up toy";
     case 170: case 171: case 172: return "Yarn ball";
     case 211: case 212: return "Shadow";
@@ -192,7 +199,12 @@ const char* bossWord(u32 type) {
 // The bosses' own bodies: 63 Chauncey in the Nursery, 64 Chauncey on his bed, 213 Bogmire, 220 Boolossus, 221 King Boo, 229 and 230 the Bowser suit.
 bool isBoss(u32 type) { return type == 63 || type == 64 || type == 213 || type == 220 || type == 221 || type == 229 || type == 230; }
 
-bool isGhost(u32 type) { return type < kTypeCount && (rd16(kTypeTable + type * kTypeSize + kTypeFlags) & kTypeFlagGhost); }
+// 72 and 73 (ball1, ball2, the Bowling Ghost's balls) and 74 (bomb1, the Purple Bomber's bomb) carry the
+// ghost flag, but they are thrown at Luigi: the incoming cue and their own words, not the ghost tone.
+bool isGhost(u32 type) {
+    if (type == 72 || type == 73 || type == 74) return false;
+    return type < kTypeCount && (rd16(kTypeTable + type * kTypeSize + kTypeFlags) & kTypeFlagGhost);
+}
 
 // The type table's own name (+0x18) starts with prefix: "eldoor" for the doors an element unblocks.
 bool typeNamed(u32 type, const char* prefix) {
@@ -241,6 +253,8 @@ constexpr float kShadowCone = 0.5f;    // cosine: about 60 degrees either side
 // user lost the Nursery's ball off the nozzle and could not find it again.
 constexpr float kObjectPull = 400.0f, kObjectStep = 7.0f;
 u64 sBossHitAt = 0;
+u32 sHookedGhost = 0;  // the ghost or boss the vacuum last hooked (message 9), its actor
+u32 sFullMap = ~0u;    // the map and room the ghosts' full health was noted in
 
 // The portrait ghosts, the mansion's mini bosses, by the names ghostWord gives their types. Bosses,
 // Shivers and Melody have their own handling.
@@ -273,7 +287,9 @@ struct Target {
 
 // The moon the Observatory's meteor is thrown at: where Mario's star waits in the halved moon afterwards
 // (characterinfo mstar, room 41). The moon is part of the sky model, so it has no actor of its own.
-constexpr Vec kMoon{7770.0f, 760.0f, -3970.0f};
+constexpr Vec kMoon{5000.0f, 650.0f, -4900.0f};  // the moon: the point the meteor's hit sequence plays at (0x80385F98, filled at run time)
+constexpr u32 kFlagMoonBroken = 50;  // set as the meteor's hit on the moon plays out
+constexpr u64 kMeteorHoldMs = 10000;  // the moon lock holds this long after the meteor was last seen
 float rdf(u32 a) { return gu::rdf(a); }
 Vec rdVec(u32 a) { return {rdf(a), rdf(a + 4), rdf(a + 8)}; }
 float flatDistance(const Vec& a, const Vec& b) { return std::hypot(a.x - b.x, a.z - b.z); }
@@ -334,6 +350,7 @@ bool beenIn(u32 room) { return sBeenIn.count(rd32(kCurMap) << 8 | room) != 0; }
 constexpr u32 kTypeMelody = 38;  // pianist
 constexpr float kSeatSlack = 60.0f;
 constexpr u32 kTypeShivers = 14, kShiversHall = 17, kButlersRoom = 0;  // room number; name index
+constexpr u32 kProjectionRoom = 13, kMirrorRoomName = 4;  // name indices
 constexpr u32 kShiversFlag = 35;  // "resident butler placed", event 08's lab talk once flag 73 is on
 bool sShiversHere = false;
 // The user's rule: nothing about Shivers until his part of the game, once Luigi has been in the
@@ -351,6 +368,11 @@ Vec sShiversPos{};
 std::vector<Target> scan(u32 luigi) {
     std::vector<Target> out;
     const u32 room = rd32(luigi + kActRoom) >> 24;
+    const u32 roomTable = rd32(kRoomTable);
+    // Rooms whose ghosts cannot be seen in the room itself: the Projection Room's (a sighted player follows
+    // their shadows on the screen) and the Mirror Room's (they show only in the mirror).
+    const u32 roomName = gu::inMem1(roomTable) ? rd8(roomTable + room * 0x30 + 3) : ~0u;
+    const bool unseenGhosts = rd32(kCurMap) == kMansionMap && (roomName == kProjectionRoom || roomName == kMirrorRoomName);
     const float luigiY = rdf(luigi + kActPos + 4);
     float here[4];
     const bool hasBox = roomBox(room, here);
@@ -392,7 +414,12 @@ std::vector<Target> scan(u32 luigi) {
         }
         // In the mansion a thrown thing counts by where it is: Chauncey's balls are not in the Nursery's list.
         const bool inBox = hasBox && p.x >= here[0] && p.z >= here[1] && p.x <= here[2] && p.z <= here[3];
-        const bool anyRoom = rd32(kCurMap) != kMansionMap ? isThrown(type) || isBoss(type) || (type >= 39 && type <= 41) : isThrown(type) && inBox;
+        // Element spirits too: a generator's room is the room's name index (the Tea Room hallway's fire
+        // spirit is filed under 43, the Astral Hall's number), so its actor's room word can name another
+        // room. Inside Luigi's room and on his floor counts (the user could not find that spirit).
+        const bool spirit = type >= kTypeFireSpirit && type <= kTypeWaterSpirit;
+        const bool anyRoom = rd32(kCurMap) != kMansionMap ? isThrown(type) || isBoss(type) || (type >= 39 && type <= 41)
+                                                          : (isThrown(type) || (spirit && std::abs(p.y - luigiY) < kSpiritFloor)) && inBox;
         if (type == 68 && inBox) sBabyWaits = true;  // his ball waits in the Nursery; he comes when the horse rocks
         if (rd32(a + kActRoom) >> 24 != room && !anyRoom) continue;
         if (p.x < -20000.0f) continue;  // parked: not in play
@@ -403,7 +430,8 @@ std::vector<Target> scan(u32 luigi) {
             continue;
         }
         if (isThrown(type)) {
-            if (!(rd32(a + kActFlags) & kActHidden) && p.y - luigiY < kThrownHeight) out.push_back({Kind::Thrown, p, a, 0, type});
+            const bool shown = (type < 72 || type > 74) || rd8(a + kActAlpha) != 0;  // bowling balls and bombs show as ghosts do
+            if (!(rd32(a + kActFlags) & kActHidden) && shown && p.y - luigiY < kThrownHeight) out.push_back({Kind::Thrown, p, a, 0, type});
             continue;
         }
         if (isBoss(type)) {  // the Bowser suit has no ghost alpha
@@ -471,14 +499,16 @@ std::vector<Target> scan(u32 luigi) {
         }
         // Shivers fades as he paces, and the player has to follow him down a long hall: his tone stays on.
         if (type == kTypeShivers && !shiversRelevant()) continue;  // not his part of the game yet
-        if (isGhost(type) && !(rd32(a + kActFlags) & kActHidden) && (rd8(a + kActAlpha) != 0 || type == kTypeShivers)) {
+        // In those rooms a ghost's tone stays on while it is see-through.
+        if (isGhost(type) && !(rd32(a + kActFlags) & kActHidden) && (rd8(a + kActAlpha) != 0 || type == kTypeShivers || unseenGhosts)) {
             out.push_back({Kind::Ghost, p, a, 0, type});
         } else if (kindOf(type, k)) {
             // Mario's star waits in the sky beyond the Observatory until the moon is broken: only an item
             // the game shows counts.
             // Its flags and alpha are the same before the moon breaks, and it stands about 2400 beyond the
-            // Observatory's east wall: it counts once Luigi is out on the path of light.
-            const bool farStar = type == kTypeMarioStar && flatDistance(p, rdVec(luigi + kActPos)) > kStarReach;
+            // Observatory's east wall: it counts once Luigi is out on the path of light, or anywhere once the
+            // moon is broken (flag 50), so Go to can take him out along the path.
+            const bool farStar = type == kTypeMarioStar && !flagOn(kFlagMoonBroken) && flatDistance(p, rdVec(luigi + kActPos)) > kStarReach;
             if (k == Kind::MarioItem && ((rd32(a + kActFlags) & kActHidden) || farStar)) {
                 static std::set<u32> sLogged;
                 if (sRoomLog && sLogged.insert(a).second) std::printf("[world] Mario's item type %u hidden at %.0f,%.0f,%.0f\n", type, p.x, p.y, p.z);
@@ -829,7 +859,9 @@ void bossSpeech(const std::vector<Target>& targets, const Vec& l, bool cleared) 
         const s32 step = sTop > 0 ? (hp * 4 + sTop - 1) / sTop : 0;
         if (hp > 0 && step < sStep) {
             sStep = step;
-            say(std::string(name) + ", health " + std::to_string(hp), false);
+            const u32 luigi = rd32(kActorSlots);
+            const bool fished = gu::inMem1(luigi) && rd32(luigi + kFishedGhost) == boss->id && port::settings().accessibility.ghostHealth;
+            if (!fished) say(std::string(name) + ", health " + std::to_string(hp), false);
         }
         if (boss->type == 221 && hp > 0 && hp < 200 && !sLowSaid) {
             sLowSaid = true;
@@ -1108,7 +1140,64 @@ bool nameLit(u32 nameIndex) {
 // body once out. Every Boo has a row from the start, dark room or not, but only fn_800C4240 puts one
 // in play, and only while the room is lit (fn_80018D78: cleared, and no blackout). So lit gates all
 // of it. True and spot filled while one is hidden here. The manager exists once the Boos are let out.
+bool watchBoosIn(u32 nameIndex, bool lit, Target& spot);
+// The Boo hiding in Luigi's room, and its furniture row for the Go to menu (nav::setBooRow).
 bool watchBoos(u32 nameIndex, bool lit, Target& spot) {
+    const bool hiding = watchBoosIn(nameIndex, lit, spot);
+    nav::setBooRow(hiding && gu::inMem1(spot.id) ? u32(s16(rd16(spot.id + 2))) : ~0u);
+    return hiding;
+}
+
+// What is on the player's vacuum, from the game's own pairing table, for every kind of ghost alike:
+// the hook manager (character manager r13+0xC90, its +0x24) keeps 6 pairs of 0x168 bytes at its
+// start, each +0 in use, +0x14 the player, +0x18 what that player has hooked (fn_800829FC). Luigi
+// +0x11A0 is set from the same manager. Regular ghosts also get message 9 when hooked; Boos never
+// do (their thoughts do not run fn_800C0364), so the hook buzz, pull guide and health went silent
+// on them. 0 when nothing is hooked.
+constexpr u32 kCharManager = 0x804D8BF0, kHookPairs = 6, kHookPairSize = 0x168;
+u32 hookedBy(u32 player) {
+    const u32 cm = rd32(kCharManager);
+    if (!gu::inMem1(cm) || !gu::inMem1(player)) return 0;
+    const u32 hm = rd32(cm + 0x24);
+    if (!gu::inMem1(hm)) return 0;
+    for (u32 i = 0; i < kHookPairs; i++) {
+        const u32 p = hm + i * kHookPairSize;
+        if (rd8(p) == 0) continue;
+        const u32 a = rd32(p + 0x14), b = rd32(p + 0x18);
+        if (a == player && gu::inMem1(b)) return b;
+        if (b == player && gu::inMem1(a)) return a;
+    }
+    return 0;
+}
+
+// The health the hook manager keeps for what is on the vacuum: its records (+0x990, 0x1C each) go with
+// the hooked actors at +0xA50 (fn_80083C08), and +0 is the number fn_800C0364 copies to a ghost's
+// +0xFC. -1 when the actor has no record.
+s32 hookRecordHealth(u32 actor) {
+    const u32 cm = rd32(kCharManager);
+    if (!gu::inMem1(cm) || !gu::inMem1(actor)) return -1;
+    const u32 hm = rd32(cm + 0x24);
+    if (!gu::inMem1(hm)) return -1;
+    for (u32 i = 0; i < kHookPairs; i++)
+        if (rd32(hm + 0xA50 + 4 * i) == actor) return s16(rd16(hm + 0x990 + 0x1C * i));
+    return -1;
+}
+
+// A Boo's health by its actor, once it is out: the manager's record whose body (+8, a thought, its
+// actor at +0x808) is that actor. -1 when it is not a Boo the manager knows.
+s32 booHealth(u32 actor) {
+    const u32 manager = sBooManager;
+    if (!gu::inMem1(manager) || !gu::inMem1(actor)) return -1;
+    const u32 count = rd32(manager + kBooCount);
+    if (count == 0 || count > kBooMax) return -1;
+    for (u32 i = 0; i < count; i++) {
+        const u32 r = manager + kBooRecords + i * kBooRecordSize, body = rd32(r + 8);
+        if (gu::inMem1(body) && rd32(body + 0x808) == actor) return s16(rd16(r + 6));
+    }
+    return -1;
+}
+
+bool watchBoosIn(u32 nameIndex, bool lit, Target& spot) {
     static u32 sRoom = ~0u, sFollowing = 0, sFollowRoom = ~0u;  // the Boo that came out, and the room it came out in
     static bool sSaid = false, sOut = false, sTaught = false;
     if (nameIndex != sRoom) {
@@ -1235,6 +1324,13 @@ void dumpDoors() {
                     doorName(rd8(d + kDoorRoomA)).c_str(), rd8(d + kDoorRoomB), doorName(rd8(d + kDoorRoomB)).c_str(), s32(rd32(d + kDoorX)), s32(rd32(d + kDoorY)),
                     s32(rd32(d + kDoorZ)), lock.state, lock.key, lock.held ? ", held" : "");
     }
+    std::string pairs;  // what a key unlocks: two door numbers per key (fn_8001B0C8)
+    for (u32 k = 0; k < 80; k++) pairs += std::to_string(k) + ":" + std::to_string(rd8(0x803A47B0 + k * 2)) + "/" + std::to_string(rd8(0x803A47B0 + k * 2 + 1)) + " ";
+    std::printf("[doors] key pairs %s\n", pairs.c_str());
+    std::string saved;  // the saved lock bits by key (fn_80037E40 sets, fn_80037E7C clears)
+    for (u32 k = 0; k < 80; k++)
+        if (rd32(0x803CDEB0 + (k >> 5) * 4) & (0x80000000u >> (k & 31))) saved += std::to_string(k) + " ";
+    std::printf("[doors] saved locks %s\n", saved.c_str());
     std::string bits;
     for (u32 r = 0; r < kAuditRooms; r++) bits += std::to_string(r) + ":" + std::to_string(rd16(kMapRoomBits + r * 2)) + " ";
     std::printf("[doors] map words %s\n", bits.c_str());
@@ -1256,6 +1352,7 @@ std::atomic<bool> sSwallowPress{false};
 std::atomic<u64> sHookedAt{0};  // when the vacuum last hooked a ghost (message 9), 0 once let go
 
 constexpr int kToneRate = 48000;
+constexpr int kEarDelay = 31;  // samples at kToneRate: 0.65 ms, the most a sound reaches one ear before the other
 
 // Recorded cues, in place of tones (tools/access/make_sounds.py, Kenney's CC0 sounds): a creaking
 // door for doors, the same creak slowed for Chauncey's rocking horses, a bouncing ball for thrown
@@ -1267,8 +1364,30 @@ struct Sample {
 };
 Sample sampleFor(Kind k) {
     switch (k) {
-    case Kind::Door: return {kDoorCreak, std::size(kDoorCreak)};
+    case Kind::Door: return {kDoorKick, std::size(kDoorKick)};
     case Kind::Horse: return {kHorseCreak, std::size(kHorseCreak)};
+    case Kind::Chest: return {kChestLatch, std::size(kChestLatch)};
+    case Kind::Heart: return {kHeartBong, std::size(kHeartBong)};
+    case Kind::Treasure: return {kTreasureChips, std::size(kTreasureChips)};
+    case Kind::Ghost: return {kGhostWobble, std::size(kGhostWobble)};
+    case Kind::GhostAimed: return {kGhostAimedRise, std::size(kGhostAimedRise)};
+    case Kind::Banana: return {kBananaBuzz, std::size(kBananaBuzz)};
+    case Kind::Toad: return {kToadChime, std::size(kToadChime)};
+    case Kind::Npc: return {kNpcQuestion, std::size(kNpcQuestion)};
+    case Kind::Boss: return {kBossBell, std::size(kBossBell)};
+    case Kind::Boo: return {kBooShimmer, std::size(kBooShimmer)};
+    case Kind::Spirit: return {kSpiritRise, std::size(kSpiritRise)};
+    case Kind::Medal: return {kMedalTone, std::size(kMedalTone)};
+    case Kind::MarioItem: return {kMarioPowerUp, std::size(kMarioPowerUp)};
+    case Kind::Candle: return {kCandleFlame, std::size(kCandleFlame)};
+    case Kind::GhostLit: return {kGhostLitZap, std::size(kGhostLitZap)};
+    case Kind::GhostHooked: return {kGhostHookedZip, std::size(kGhostHookedZip)};
+    case Kind::Holding: return {kHoldingSelect, std::size(kHoldingSelect)};
+    case Kind::CanThrow: return {kCanThrowPluck, std::size(kCanThrowPluck)};
+    case Kind::GhostHeart: return {kGhostHeartGlass, std::size(kGhostHeartGlass)};
+    case Kind::SceneStart: return {kSceneStartOpen, std::size(kSceneStartOpen)};
+    case Kind::SceneEnd: return {kSceneEndClose, std::size(kSceneEndClose)};
+    case Kind::DialogueEnd: return {kDialogueEndPluck, std::size(kDialogueEndPluck)};
     case Kind::Thrown: return {kBallBounce, std::size(kBallBounce)};
     case Kind::Key: return {kKeyTink, std::size(kKeyTink)};
     case Kind::Money: return {kCoinTink, std::size(kCoinTink)};
@@ -1315,7 +1434,24 @@ Tone toneFor(Kind k) {
     }
 }
 
-// pan: -1 left to 1 right. pitch scales the tone. False while the last tone still plays.
+// Where a sound sits left or right, as two ears hear it: pan -1 is straight left, 0 ahead or behind,
+// 1 straight right, even in angle (0.5 is 45 degrees off). The near ear gets more level and the far ear
+// less, never silent (about 16 dB down at the side, as a head shades it), and the far ear hears it up to
+// 0.65 ms later (31 samples), the delay between real ears. Together they place a sound more surely on
+// headphones than level alone, which was all the cues had before 2026-11-22.
+struct Ears {
+    float left, right;
+    int delayLeft, delayRight;
+};
+Ears ears(float pan) {
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    const float lateral = std::sin(pan * 1.5707963f);  // how far round to the side
+    const float angle = (lateral * 0.8f + 1.0f) * 0.25f * 3.14159265f;
+    const int delay = int(std::lround(std::abs(lateral) * kEarDelay));
+    return {std::cos(angle), std::sin(angle), lateral > 0.0f ? delay : 0, lateral < 0.0f ? delay : 0};
+}
+
+// pan: -1 left to 1 right (ears). pitch scales the tone. False while the last tone still plays.
 bool playTone(Channel& ch, Kind kind, float pan, float pitch) {
     if (!ch.stream) {
         const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, kToneRate};
@@ -1327,22 +1463,22 @@ bool playTone(Channel& ch, Kind kind, float pan, float pitch) {
     if (cuesMuted()) return true;  // both shoulder buttons: as if played, so the beats keep time
     const auto& a = port::settings().accessibility;
     const int level = int(kind) < int(std::size(a.cueLevel)) ? std::clamp(a.cueLevel[int(kind)], 0, 200) : 100;
-    const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
-    const float left = std::cos(angle), right = std::sin(angle);
+    const Ears e = ears(pan);
+    const float left = e.left, right = e.right;
     const float volume = 0.3f * port::settings().audio.masterVolume * float(a.cueVolume) / 100.0f * float(level) / 100.0f;
     if (volume <= 0.0f) return true;
     // A recording plays faster for higher and slower for lower, as the tones shift their pitch.
     if (const Sample smp = sampleFor(kind); smp.data) {
         const size_t frames = size_t(float(smp.frames - 1) / pitch);
-        std::vector<float> out(frames * 2);
+        std::vector<float> out((frames + kEarDelay) * 2);
         const float gain = volume * 1.6f / 32768.0f;  // a recording's energy is spread: lift it to the tones' level
         for (size_t i = 0; i < frames; i++) {
             const float at = float(i) * pitch;
             const size_t j = size_t(at);
             const float f = at - float(j);
             const float v = (float(smp.data[j]) * (1.0f - f) + float(smp.data[std::min(j + 1, smp.frames - 1)]) * f) * gain;
-            out[i * 2] = v * left;
-            out[i * 2 + 1] = v * right;
+            out[(i + size_t(e.delayLeft)) * 2] = v * left;
+            out[(i + size_t(e.delayRight)) * 2 + 1] = v * right;
         }
         SDL_PutAudioStreamData(ch.stream, out.data(), int(out.size() * sizeof(float)));
         sPlayed++;
@@ -1350,7 +1486,7 @@ bool playTone(Channel& ch, Kind kind, float pan, float pitch) {
     }
     const Tone tone = toneFor(kind);
     const int frames = kToneRate * tone.ms / 1000;
-    std::vector<float> out(size_t(frames) * 2);
+    std::vector<float> out((size_t(frames) + kEarDelay) * 2);
     float phase = 0.0f;
     for (int i = 0; i < frames; i++) {
         const float t = float(i) / float(frames);
@@ -1358,8 +1494,8 @@ bool playTone(Channel& ch, Kind kind, float pan, float pitch) {
         phase += 6.2831853f * freq / float(kToneRate);
         const float envelope = std::min(t * 20.0f, 1.0f) * (1.0f - t);
         const float s = std::sin(phase) * envelope * volume;
-        out[size_t(i) * 2] = s * left;
-        out[size_t(i) * 2 + 1] = s * right;
+        out[(size_t(i) + size_t(e.delayLeft)) * 2] = s * left;
+        out[(size_t(i) + size_t(e.delayRight)) * 2 + 1] = s * right;
     }
     SDL_PutAudioStreamData(ch.stream, out.data(), int(out.size() * sizeof(float)));
     sPlayed++;
@@ -1418,21 +1554,24 @@ void steerShot(const Target* boss, const std::vector<Target>& targets) {
         return;
     }
     if (!boss) return;
-    for (const Target& t : targets) {
-        if (t.id != sShotId) continue;
-        const float dx = boss->pos.x - t.pos.x, dy = boss->pos.y - t.pos.y, dz = boss->pos.z - t.pos.z;
-        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-        if (d > (port::settings().accessibility.bossLock ? kLockShotReach : kShotReach) || d < 1.0f) return;
-        const float step = std::min(kShotStep, d) / d;
-        wr32(t.id + kActPos, std::bit_cast<u32>(t.pos.x + dx * step));
-        wr32(t.id + kActPos + 4, std::bit_cast<u32>(t.pos.y + dy * step));
-        wr32(t.id + kActPos + 8, std::bit_cast<u32>(t.pos.z + dz * step));
-        static u32 sLogged = 0;
-        if (sLogged != sShotId) {
-            sLogged = sShotId;
-            log("[access] steering a shot at the boss, %.0f away", d);
-        }
-        return;
+    // The shot by its actor: a thrown meteor drops out of the room's list (the scan's height limit), and
+    // was steered for one read only.
+    bool listed = false;
+    for (const Target& t : targets) listed |= t.id == sShotId;
+    if (!listed && (!gu::inMem1(sShotId) || boss->type != kTypeMeteor)) return;
+    const Vec at = rdVec(sShotId + kActPos);
+    const float dx = boss->pos.x - at.x, dy = boss->pos.y - at.y, dz = boss->pos.z - at.z;
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > (port::settings().accessibility.bossLock ? kLockShotReach : kShotReach) || d < 1.0f) return;
+    const float step = std::min(boss->type == kTypeMeteor ? kMoonShotStep : kShotStep, d) / d;
+    wr32(sShotId + kActPos, std::bit_cast<u32>(at.x + dx * step));
+    wr32(sShotId + kActPos + 4, std::bit_cast<u32>(at.y + dy * step));
+    wr32(sShotId + kActPos + 8, std::bit_cast<u32>(at.z + dz * step));
+    static u32 sLogged = 0, sReads = 0;
+    sReads++;
+    if (sLogged != sShotId || (boss->type == kTypeMeteor && sReads % 10 == 0)) {
+        sLogged = sShotId;
+        log("[access] steering a shot at the %s, %.0f away", boss->type == kTypeMeteor ? "moon" : "boss", d);
     }
 }
 
@@ -1474,7 +1613,7 @@ void holdObject(u32 luigi, const Vec& l, const Target* boss, const std::vector<T
         sHeldId = id;
         if (a.cueHolding) playTone(sCombat, Kind::Holding, 0.0f, 1.0f);
         if (!boss) say(std::string(thrownWord(type)) + " in reach. Vacuum locked on. Left trigger throws.");
-        log("[access] vacuum locked on, %s at %.0f", thrownWord(type), nearest);
+        log("[access] vacuum locked on, %s at %.0f (actor %08X)", thrownWord(type), nearest, id);
     }
     if (left) {
         sLocked = false;
@@ -1541,7 +1680,11 @@ bool playFor(Channel& ch, const Target& t, const Vec& luigi) {
     const float dist = std::max(std::hypot(dx, dz), 1.0f);
     // Three pitches: level for straight left or right, higher for up and its diagonals, lower for down.
     const float pitch = ahead > dist * kLevelBand ? kPitchUp : ahead < -dist * kLevelBand ? kPitchDown : 1.0f;
-    return playTone(ch, t.kind, std::clamp(side / dist * 1.4f, -1.0f, 1.0f), pitch);
+    // Left and right by the true angle off the line ahead, the same for an object behind as in front
+    // (the pitch says which): it used to be the sine times 1.4, full left or right from 45 degrees on,
+    // which put everything at the sides in one place.
+    const float angle = std::atan2(side, std::abs(ahead));
+    return playTone(ch, t.kind, angle / 1.5707963f, pitch);
 }
 
 void pulse(Channel& ch, const Target* t, const Vec& luigi, int fastest, int slowest) {
@@ -1754,7 +1897,21 @@ std::string bossStatus() {
     return sBossLine;
 }
 
-void ghostMessage(u32 msg) {
+// The vacuum hooked a ghost, a Boo or a boss: a buzz (then light ones while it holds, worldFrame),
+// the hooked tone, and for a boss "Hooked. Pull away." From message 9, or from the game's pairing
+// table (hookedBy) for what gets no message 9, such as Boos.
+void hookFeedback(u32 actor) {
+    const auto& set = port::settings().accessibility;
+    if (set.hookRumble) controls::accessPulse(350);
+    sHookedAt = SDL_GetTicks();
+    sHookedGhost = actor;
+    log("[access] ghost hooked: type %u", gu::inMem1(actor) ? rd32(actor + kActType) : 0u);
+    if (!set.ghostSounds || !cueOn(Kind::GhostHooked)) return;
+    playTone(sCombat, Kind::GhostHooked, 0.0f, 1.0f);
+    if (sBossNear && set.bossSpeech) say("Hooked. Pull away.");
+}
+
+void ghostMessage(u32 msg, u32 actor) {
     // What a boss is told, so a report from a fight can be read back: 2 and 21 come every frame.
     // 1, 2, 12, 20, 26, 27 and 28 run all the time; the rest mark something happening.
     // 21 also comes every frame: without it, and with a repeat logged at most every 2 seconds, a long
@@ -1769,11 +1926,11 @@ void ghostMessage(u32 msg) {
     }
     // The vacuum hooked a ghost or a Boo: a buzz, then light ones while it holds (worldFrame).
     if (msg == 9 && active() && port::usCodeFeature() == port::Avail::Yes) {
-        if (port::settings().accessibility.hookRumble) controls::accessPulse(350);
-        sHookedAt = SDL_GetTicks();
-        log("[access] ghost hooked");
+        hookFeedback(actor);
+        if (std::getenv("LM_ACCESS_WORLD_LOG")) std::printf("[world] ghost message %u\n", msg);
+        return;
     }
-    if ((msg != 2 && msg != 9) || !active() || !port::settings().accessibility.ghostSounds || port::usCodeFeature() != port::Avail::Yes) return;
+    if (msg != 2 || !active() || !port::settings().accessibility.ghostSounds || port::usCodeFeature() != port::Avail::Yes) return;
     // The beam message comes every frame the light touches: a repeat at most this often.
     static u64 sLastLit = 0;
     const u64 now = SDL_GetTicks();
@@ -1899,6 +2056,21 @@ void sprayAim(u32 luigi, const Vec& l, const std::vector<Vec>& spots, u16& butto
     }
 }
 
+// Turns Luigi in place to face a point: his heading (+0x88 and +0x8A, u16, a turn is 0x10000; the same convention
+// as a chest's, sin/cos of it the facing) and his facing vector (+0xF48), as the co-op code sets them.
+// A stick push turned him by walking him, and in the Sidestep style walked him off his spot (the user).
+void faceToward(u32 luigi, const Vec& l, const Vec& at) {
+    const float dx = at.x - l.x, dz = at.z - l.z, len = std::hypot(dx, dz);
+    if (len < 1.0f) return;
+    const float turn = std::atan2(dx, dz);  // 0 along +z
+    const u16 heading = u16(s32(std::lround(turn * (65536.0f / 6.2831853f))) & 0xFFFF);
+    wr16(luigi + 0x88, heading);  // both halves hold it; the game restores one from the other
+    wr16(luigi + 0x8A, heading);
+    gu::wrf(luigi + kFacing, dx / len);
+    gu::wrf(luigi + kFacing + 4, 0.0f);
+    gu::wrf(luigi + kFacing + 8, dz / len);
+}
+
 // A Go to walk that ended at something worked from a distance (candles, burning doors, plants, the
 // rocking horse, the fridge...; nav::Aim): Luigi turns to face it, "Locked on" says so and which
 // trigger works it, and while he stays there that trigger keeps him turned to it with the nozzle
@@ -1951,10 +2123,7 @@ bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& trigger
     const u32 element = rd32(luigi + kLuigiElement);
     const u32 want = lock.with == nav::Aim::Fire ? kElementFire : lock.with == nav::Aim::Water ? kElementWater : lock.with == nav::Aim::Ice ? kElementIce : 0;
     if (!sFaced) {
-        if (!yours && off > kSprayFacing && dist > kAimTurnClose && sFaceReads++ < kAimFaceReads) {
-            push();
-            return true;
-        }
+        if (!yours) faceToward(luigi, l, at);  // turned in place at once, no walking
         sFaced = true;
         const char* trigger = lock.with == nav::Aim::Vacuum ? "Hold the right trigger to vacuum it."
                               : element == want ? (want == kElementFire ? "Hold the left trigger to spray fire." : want == kElementWater ? "Hold the left trigger to spray water." : "Hold the left trigger to spray ice.")
@@ -1988,9 +2157,14 @@ bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& trigger
     }
     if (lock.with == nav::Aim::Vacuum) {
         if (!(button & PAD_TRIGGER_R) && triggerRight <= kTriggerPressed) return true;
-        // While the vacuum runs, the right stick turns him and tilts the nozzle.
-        substickX = s8(off > 1.5f ? (cross < 0.0f ? -127.0f : 127.0f) : std::clamp(cross * 400.0f, -127.0f, 127.0f));
+        // While the vacuum runs he is kept facing it, and the right stick tilts the nozzle to its height.
+        faceToward(luigi, l, at);
         substickY = tilt;
+        static u64 sVacLogAt = 0;
+        if (std::getenv("LM_ACCESS_WORLD_LOG") && SDL_GetTicks() - sVacLogAt > 500) {
+            sVacLogAt = SDL_GetTicks();
+            std::printf("[world] aim lock %s (vacuum): luigi %.0f,%.0f,%.0f, %.2f off, %.0f away, tilt %d\n", lock.name.c_str(), l.x, l.y, l.z, off, dist, tilt);
+        }
         return true;
     }
     const bool left = (button & PAD_TRIGGER_L) || triggerLeft > kTriggerPressed;
@@ -1999,26 +2173,104 @@ bool aimFrame(u32 luigi, const Vec& l, u16& button, u8& triggerLeft, u8& trigger
         return true;
     }
     if (element != want) return true;
+    // While he sprays he is kept facing it, and the right stick tilts the nozzle to its height.
+    faceToward(luigi, l, at);
     substickY = tilt;
-    // Neither stick turns him while he sprays: the spray waits while he turns, then goes.
-    if (off > kSprayFacing && sTurnReads < kSprayTurnReads) {
-        sTurnReads++;
-        button &= u16(~PAD_TRIGGER_L);
-        triggerLeft = 0;
-        push();
-    } else {
-        sTurnReads = kSprayTurnReads;
-    }
     static u64 sLogAt = 0;
     if (std::getenv("LM_ACCESS_WORLD_LOG") && SDL_GetTicks() - sLogAt > 500) {
         sLogAt = SDL_GetTicks();
-        std::printf("[world] aim lock %s: %.2f off, %.0f away, tilt %d\n", lock.name.c_str(), off, dist, tilt);
+        std::printf("[world] aim lock %s (spray): luigi %.0f,%.0f,%.0f, %.2f off, %.0f away, tilt %d\n", lock.name.c_str(), l.x, l.y, l.z, off, dist, tilt);
     }
     return true;
 }
 
 // Bogmire's shadows dodge about, and must be held in the suction until they grow: with the vacuum
 // running, the nearest one in front of Luigi drifts toward the nozzle (the user: "a little easier").
+// The Twins' hide and seek: five toy boxes (types 124 to 128, ibox01 to 05, put out by the twins'
+// generator gemini_box) stand about the room, and the two that hold Henry and Orville (types 49 and
+// 50, boy and boy2) shake when vacuumed. A sighted player sees the shake; here the boxes are in Go to
+// (Furniture, locked on for the vacuum), and the box in front of the running vacuum is said to shake,
+// or not, once each. The shake is read two ways, logged so a play report shows which one held: the
+// box moving under the vacuum, or a twin within reach of it.
+constexpr u32 kTypeBoxFirst = 124, kTypeBoxLast = 128, kTypeTwin1 = 49, kTypeTwin2 = 50, kTwinsRoom = 25;  // name index
+constexpr float kBoxReach = 450.0f, kBoxCone = 0.9f, kTwinInBox = 80.0f;  // the box in front of the vacuum; a twin this near is in it
+void twinBoxes(u32 luigi, const Vec& l, u16 button, u8 triggerRight, std::vector<nav::Object>& objects) {
+    struct Box {
+        u32 actor, type;
+        Vec pos;
+    };
+    std::vector<Box> boxes;
+    std::vector<Vec> twins;
+    for (u32 i = 1; i < kActorSlotCount; i++) {
+        const u32 a = rd32(kActorSlots + 4 * i);
+        if (!gu::inMem1(a)) continue;
+        const u32 type = rd32(a + kActType);
+        if (type >= kTypeBoxFirst && type <= kTypeBoxLast) boxes.push_back({a, type, rdVec(a + kActPos)});
+        else if (type == kTypeTwin1 || type == kTypeTwin2) twins.push_back(rdVec(a + kActPos));
+    }
+    static std::map<u32, Vec> sLast;     // each box's place and turn last read
+    static std::map<u32, int> sWorked;   // reads the vacuum has run at it
+    static std::map<u32, bool> sMoved;   // it moved while vacuumed
+    static std::set<u32> sSaid;
+    static u32 sRun = ~0u;
+    if (boxes.empty() || runCount() != sRun) {  // the game is over, or another one: start again
+        sLast.clear();
+        sWorked.clear();
+        sMoved.clear();
+        sSaid.clear();
+        sRun = runCount();
+        if (boxes.empty()) return;
+    }
+    std::sort(boxes.begin(), boxes.end(), [](const Box& a, const Box& b) { return a.type < b.type; });
+    for (const Box& b : boxes) {
+        nav::Object o{nav::Category::Furniture, b.pos.x, l.y, b.pos.z, b.actor, kSpiritAimReach, "Toy box " + std::to_string(b.type - kTypeBoxFirst + 1)};
+        o.aim = nav::Aim::Vacuum;
+        o.aimY = b.pos.y + 40.0f;
+        if (sSaid.count(b.actor)) o.note = sMoved[b.actor] ? "it shook" : "tried, it did not shake";
+        objects.push_back(o);
+    }
+    const bool vacuum = (button & PAD_TRIGGER_R) || triggerRight > kTriggerPressed;
+    float fx = rdf(luigi + kFacing), fz = rdf(luigi + kFacing + 8);
+    const float facing = std::hypot(fx, fz);
+    const Box* front = nullptr;
+    float best = kBoxReach;
+    if (vacuum && facing > 1e-3f && rd32(luigi + kFishedGhost) == 0) {
+        fx /= facing;
+        fz /= facing;
+        for (const Box& b : boxes) {
+            const float dx = b.pos.x - l.x, dz = b.pos.z - l.z, d = std::max(std::hypot(dx, dz), 1.0f);
+            if (d < best && (fx * dx + fz * dz) / d > kBoxCone) {
+                best = d;
+                front = &b;
+            }
+        }
+    }
+    for (const Box& b : boxes) {
+        const auto it = sLast.find(b.actor);
+        const bool moved = it != sLast.end() && (std::abs(it->second.x - b.pos.x) + std::abs(it->second.y - b.pos.y) + std::abs(it->second.z - b.pos.z) > 1.0f);
+        sLast[b.actor] = b.pos;
+        if (&b != front) continue;
+        int& worked = sWorked[b.actor];
+        worked++;
+        bool twinNear = false;
+        for (const Vec& t : twins)
+            if (flatDistance(t, b.pos) < kTwinInBox) twinNear = true;
+        if (moved && worked > 3) sMoved[b.actor] = true;
+        if (sSaid.count(b.actor)) continue;
+        const std::string name = "Toy box " + std::to_string(b.type - kTypeBoxFirst + 1);
+        if (sMoved[b.actor] || (twinNear && worked > 15)) {
+            sMoved[b.actor] = true;
+            sSaid.insert(b.actor);
+            say(name + " shakes. A twin is inside: keep vacuuming it.", false);
+            log("[access] twin box %u shakes: moved %d, twin near %d", b.type, int(moved), int(twinNear));
+        } else if (worked > 60) {
+            sSaid.insert(b.actor);
+            say(name + " does not shake. Try another box.", false);
+            log("[access] twin box %u still after %d reads, twin near %d", b.type, worked, int(twinNear));
+        }
+    }
+}
+
 void pullShadow(u32 luigi, const Vec& l, const std::vector<Target>& targets, u16 button, u8 triggerRight) {
     if (!port::settings().accessibility.shadowPull || rd32(kCurMap) != kBogmireMap) return;
     if (!(button & PAD_TRIGGER_R) && triggerRight <= kTriggerPressed) return;
@@ -2073,7 +2325,10 @@ void pullObject(u32 luigi, const Vec& l, const std::vector<Target>& targets, u16
     float bestD = kObjectPull;
     for (const Target& t : targets) {
         // Not horses (cannot be held), Bogmire's shadows (their own pull), icicles and ice (they hurt).
-        if (t.kind != Kind::Thrown || t.type == 66 || t.type == 67 || t.type == 211 || t.type == 212 || t.type == 215 || t.type == 216 || t.type == 219) continue;
+        if (t.kind != Kind::Thrown || t.type == 66 || t.type == 67 || t.type == 74 || t.type == 211 || t.type == 212 || t.type == 215 || t.type == 216 || t.type == 219) continue;
+        // Nana's yarn still in its basket on the table (about 170 above the floor): dragged from there it
+        // only floated at the basket's height, out of the game's suction. It must be knocked down first.
+        if (t.type >= 170 && t.type <= 172 && t.pos.y - l.y > 100.0f) continue;
         const float dx = t.pos.x - l.x, dz = t.pos.z - l.z, d = std::max(std::hypot(dx, dz), 1.0f);
         if (d < bestD && (fx * dx + fz * dz) / d > kShadowCone) {
             bestD = d;
@@ -2191,6 +2446,39 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
     filterChord(button);
     if (port::usCodeFeature() != port::Avail::Yes) return;
     const u32 luigi = rd32(kActorSlots);
+    // Test aid LM_ACCESS_HEADING_LOG=1: Luigi's heading candidates against his facing, twice a second.
+    if (std::getenv("LM_ACCESS_HEADING_LOG") && gu::inMem1(luigi)) {
+        static u64 sAt = 0;
+        if (SDL_GetTicks() - sAt > 500) {
+            sAt = SDL_GetTicks();
+            const float fx = rdf(luigi + kFacing), fz = rdf(luigi + kFacing + 8);
+            std::string words;
+            for (u32 o = 0x80; o < 0x98; o += 2) words += " " + std::to_string(rd16(luigi + o));
+            std::printf("[heading] facing %.2f,%.2f (angle %u) stick %d,%d c %d,%d +0x80..:%s\n", fx, fz, u32(std::lround(std::atan2(fx, fz) * 65536.0f / 6.2831853f)) & 0xFFFF, stickX, stickY, substickX, substickY, words.c_str());
+        }
+    }
+    // Ghost catches, said as the game's capture list (Luigi +0x11EC count, +0x11F0 types) grows. Message
+    // 21 came too late for this with portrait ghosts (Slim was never said), and carries no type. A new
+    // game, a loaded file or Luigi's actor changing (a map load) starts over; a jump of more than three
+    // at once is the list being filled in, not catches. Boos are said from their own bits
+    // (gameplay_hooks.cpp, booCaught).
+    {
+        constexpr u32 kCaughtCount = 0x11EC, kCaughtTypes = 0x11F0, kCaughtMax = 64;
+        static u32 sSeen = 0, sRunSeen = ~0u, sLuigiSeen = 0;
+        const u32 count = rd32(luigi + kCaughtCount);
+        if (count <= kCaughtMax) {
+            if (runCount() != sRunSeen || luigi != sLuigiSeen || count < sSeen) {
+                sRunSeen = runCount();
+                sLuigiSeen = luigi;
+            } else if (count > sSeen && count - sSeen <= 3) {
+                for (u32 i = sSeen; i < count; i++) {
+                    const u32 type = rd32(luigi + kCaughtTypes + i * 4);
+                    if (type != kTypeBoo && type != kTypeBigBoo) ghostCaught(type);
+                }
+            }
+            sSeen = count;
+        }
+    }
     if (!gu::inMem1(luigi)) {
         nav::cancel("no Luigi");
         return;
@@ -2216,8 +2504,12 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
     const u32 roomTable = rd32(kRoomTable);
     const u32 nameIndex = gu::inMem1(roomTable) ? rd8(roomTable + room * 0x30 + 3) : room;
     const u32 lights = rd32(kRoomLights);
-    // Test aid LM_ACCESS_TEST_CLEAR=1: every room Luigi enters counts as cleared.
-    static const bool sTestClear = std::getenv("LM_ACCESS_TEST_CLEAR") != nullptr;
+    // Test aid LM_ACCESS_TEST_CLEAR=1: every room Luigi enters counts as cleared. =r<number>: only that
+    // room number (r43, the Astral Hall, before the Observatory's telescope).
+    static const char* sClearSpec = std::getenv("LM_ACCESS_TEST_CLEAR");
+    static const bool sTestClear = sClearSpec != nullptr && (sClearSpec[0] != 'r' || u32(std::atoi(sClearSpec + 1)) == ~0u);
+    static const u32 sClearOnly = sClearSpec != nullptr && sClearSpec[0] == 'r' ? u32(std::atoi(sClearSpec + 1)) : ~0u;
+    if (sClearOnly != ~0u && gu::inMem1(lights)) wr8(lights + sClearOnly * kRoomLightSize + kRoomLightByte, rd8(lights + sClearOnly * kRoomLightSize + kRoomLightByte) | kRoomLightBit);
     if (sTestClear && gu::inMem1(lights)) wr8(lights + room * kRoomLightSize + kRoomLightByte, rd8(lights + room * kRoomLightSize + kRoomLightByte) | kRoomLightBit);
     const bool cleared = gu::inMem1(lights) && (rd8(lights + room * kRoomLightSize + kRoomLightByte) & kRoomLightBit) != 0;
     const Target* item = nullptr;
@@ -2337,6 +2629,7 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
             objects.back().aim = nameIndex == kParlor ? nav::Aim::Vacuum : nav::Aim::Fire;  // the Parlor's are vacuumed out
             objects.back().aimY = s.pos.y;  // the flames
         }
+    if (rd32(kCurMap) == kMansionMap && nameIndex == kTwinsRoom) twinBoxes(luigi, l, button, triggerRight, objects);
     for (const Target& t : targets) {
         if (t.kind == Kind::Spirit) {
             objects.push_back({nav::Category::Elements, t.pos.x, l.y, t.pos.z, t.id, kSpiritAimReach, t.type == kTypeFireSpirit ? "Fire spirit" : t.type == kTypeIceSpirit ? "Ice spirit" : "Water spirit"});
@@ -2607,15 +2900,57 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
     // A key that goes from beside Luigi is one he took: nothing else removes them.
     {
         static u32 sKey = 0, sKeyRoom = ~0u;
+        // Which key it was: the bit that turns on among Luigi's key bits ([[Luigi+0x7F4]+4], key / 8,
+        // bit key % 8; fn_800AEEA8 sets it), seen shortly before or after the key goes.
+        constexpr u32 kKeyHolder = 0x7F4, kKeyBits = 4, kKeyBytes = 10, kKeyMatchReads = 90;
+        static u8 sBits[kKeyBytes] = {};
+        static bool sBitsKnown = false;
+        static u32 sNewKey = ~0u, sRun = ~0u, sMapSeen = ~0u;
+        static int sNewKeyAge = 1 << 20, sWaitKey = 0;
+        const u32 holder = rd32(luigi + kKeyHolder);
+        const u32 bits = gu::inMem1(holder) ? rd32(holder + kKeyBits) : 0;
+        if (runCount() != sRun || rd32(kCurMap) != sMapSeen) sBitsKnown = false;  // a new game or a loaded file: not a pickup
+        sRun = runCount();
+        sMapSeen = rd32(kCurMap);
+        sNewKeyAge++;
+        if (gu::inMem1(bits)) {
+            // A pickup adds one key. Several at once is the record being filled in (a load), not a pickup.
+            u32 gainedKey = ~0u, gainedCount = 0;
+            for (u32 i = 0; i < kKeyBytes; i++) {
+                const u8 now = rd8(bits + i), gained = u8(now & ~sBits[i]);
+                for (u32 b = 0; b < 8; b++)
+                    if (gained & (1u << b)) {
+                        gainedKey = i * 8 + b;
+                        gainedCount++;
+                    }
+                sBits[i] = now;
+            }
+            if (sBitsKnown && gainedCount == 1) {
+                sNewKey = gainedKey;
+                sNewKeyAge = 0;
+            }
+            sBitsKnown = true;
+        }
+        const auto sayKey = [&](u32 key) {
+            const u32 rooms = rd32(kRoomTable);
+            keyCollected(gu::inMem1(rooms) ? rd8(rooms + sKeyRoom * 0x30 + 3) : sKeyRoom, key);
+            log("[access] key %d taken in room %u", key == ~0u ? -1 : int(key), sKeyRoom);
+            sNewKeyAge = 1 << 20;
+        };
         u32 near = 0;
         for (const Target& t : targets)
             if (t.kind == Kind::Key && flatDistance(t.pos, l) < kKeyTaken) near = t.id;
         bool here = false;
         for (const Target& t : targets) here |= t.kind == Kind::Key && t.id == sKey;
+        if (sWaitKey > 0) {  // the key went before its bit turned on
+            if (sNewKeyAge == 0) {
+                sWaitKey = 0;
+                sayKey(sNewKey);
+            } else if (--sWaitKey == 0) sayKey(~0u);
+        }
         if (sKey != 0 && !here && room == sKeyRoom) {
-            const u32 rooms = rd32(kRoomTable);
-            keyCollected(gu::inMem1(rooms) ? rd8(rooms + room * 0x30 + 3) : room);
-            log("[access] key taken in room %u", room);
+            if (sNewKeyAge < kKeyMatchReads) sayKey(sNewKey);
+            else sWaitKey = kKeyMatchReads;
         }
         sKey = near;
         sKeyRoom = room;
@@ -2720,12 +3055,65 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
             triggerLeft = 255;
         }
     }
-    // While a hooked ghost still pulls (message 9 came within the last 1.5 seconds and Luigi is still
-    // fishing, +0x11A0 set), a light buzz every second and a half.
+    // While a ghost is on the vacuum (Luigi +0x11A0 set after its hook message): the pull guide, as in
+    // the later Luigi's Mansion games. The way to pull is straight away from the ghost. The left stick's
+    // direction on the floor (the camera's frame, as the stick moves Luigi) is compared with it: the
+    // closer, the stronger the rumble, full and steady when it points away, so sweeping the stick
+    // round finds the spot. With the stick at rest, a light tap every half second says something is
+    // still hooked. Without the guide, the old light buzz every second and a half.
     {
         static int sBuzz = 0;
-        const bool holding = rd32(luigi + kFishedGhost) != 0 || rd32(luigi + 0x10EC) != 0;
-        if (sHookedAt != 0 && holding && set.hookRumble) {
+        const bool fishing = rd32(luigi + kFishedGhost) != 0;
+        // What gets no message 9 (Boos): the pairing table names it. A few reads of grace, so a
+        // regular ghost's message 9, which may come a frame after the table, is not doubled.
+        {
+            static int sUnsaid = 0;
+            static u32 sLogged = 0;
+            const u32 paired = fishing ? hookedBy(luigi) : 0;
+            if (paired != sLogged) {
+                if (paired != 0) log("[access] vacuum pair: type %u (message 9 named %s)", rd32(paired + kActType), paired == sHookedGhost && sHookedAt != 0 ? "it" : "another or none");
+                sLogged = paired;
+            }
+            if (paired != 0 && (sHookedAt == 0 || paired != sHookedGhost)) {
+                if (++sUnsaid >= 3) {
+                    sUnsaid = 0;
+                    hookFeedback(paired);
+                }
+            } else {
+                sUnsaid = 0;
+            }
+        }
+        const bool holding = fishing || rd32(luigi + 0x10EC) != 0;
+        const u32 ghost = sHookedGhost;
+        if (sHookedAt != 0 && fishing && set.pullRumble && gu::inMem1(ghost) && SDL_GetTicks() - sHookedAt > 300) {  // inside the 350 ms hook buzz: no gap for the game's rumble
+            const Vec g = rdVec(ghost + kActPos);
+            const float ax = l.x - g.x, az = l.z - g.z, alen = std::hypot(ax, az);
+            const float sx = float(stickX) / 100.0f, sy = float(stickY) / 100.0f, push = std::min(std::hypot(sx, sy), 1.0f);
+            const Vec right{rdf(kCamera + kCamViewMtx), 0.0f, rdf(kCamera + kCamViewMtx + 8)};
+            const Vec fwd{right.z, 0.0f, -right.x};  // stick up, on the floor
+            const float wx = right.x * sx + fwd.x * sy, wz = right.z * sx + fwd.z * sy, wlen = std::hypot(wx, wz);
+            static int sTap = 0;
+            if (push < 0.3f || alen < 1.0f || wlen < 1e-3f) {
+                if (++sTap >= 15) {  // the stick at rest: a light tap
+                    sTap = 0;
+                    controls::accessRumble(0.25f, 0.0f, 60);
+                }
+            } else {
+                sTap = 0;
+                const float along = std::clamp((wx * ax + wz * az) / (wlen * alen), -1.0f, 1.0f);  // 1 straight away, -1 toward it
+                // The harder, the nearer to perfectly lined up (the user's choice): the angle off the
+                // pull, 0 to 180 degrees, sets the strength on a curve that changes most near 0, so the
+                // last few degrees are felt (about 0.81 at 10 degrees off, 0.52 at 30, 0.14 at 90).
+                // The heavy motor carries it; the light one joins only near the line, as its edge.
+                const float off = std::acos(along) / 3.14159265f;  // 0 lined up, 1 straight at the ghost
+                const float strength = 0.08f + 0.92f * std::pow(1.0f - off, 4.0f);
+                controls::accessRumble(strength, strength * strength * strength, 80);
+                const bool right = along > kPullRight;
+                static bool sWasRight = false;
+                if (right != sWasRight && std::getenv("LM_ACCESS_WORLD_LOG")) std::printf("[world] pull guide: %s (%.2f, strength %.2f)\n", right ? "near the line" : "off", along, strength);
+                sWasRight = right;
+            }
+        } else if (sHookedAt != 0 && holding && set.hookRumble) {
             if (--sBuzz <= 0) {
                 if (SDL_GetTicks() - sHookedAt > 1000) controls::accessPulse(90);
                 sBuzz = 45;
@@ -2733,6 +3121,118 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
         } else {
             sBuzz = 45;
             if (!holding && SDL_GetTicks() - sHookedAt > 1500) sHookedAt = 0;
+        }
+    }
+    // The health of a ghost or boss on the vacuum (+0xFC of the ghost the hook message named), by
+    // quarters, the user's choice: "Slim Bankshot, 100 percent" when it is hooked, then "75 percent",
+    // "50 percent" and "25 percent" as it falls. The whole is its health when first hooked, kept per
+    // ghost in the room, so a ghost that breaks free and is hooked again goes on from where it was.
+    {
+        static u32 sFished = 0;
+        static std::map<u32, s32> sFull;  // a ghost's health when first hooked, by actor
+        static int sQuarter = 4;
+        const bool holding = rd32(luigi + kFishedGhost) != 0;
+        const u32 fished = holding && sHookedAt != 0 ? sHookedGhost : 0;
+        if ((rd32(kCurMap) << 8 | room) != sFullMap) {  // actors are reused: a new room starts over
+            sFull.clear();
+            sFullMap = rd32(kCurMap) << 8 | room;
+        }
+        if (!set.ghostHealth || !gu::inMem1(fished)) {
+            sFished = 0;
+        } else {
+            // Boos keep their health in the Boo manager's record, not at +0xFC (which reads 0 on them);
+            // failing that, the hook manager's record for it, which the game copies to +0xFC.
+            const s32 booHp = booHealth(fished);
+            s32 hp = booHp >= 0 ? booHp : s16(rd16(fished + kGhostHealth));
+            if (hp <= 0) hp = std::max(hp, hookRecordHealth(fished));
+            // The game writes +0xFC just after the hook message: a 0 in the first frames is not its
+            // health yet. Wait for a real number (it used to latch 0 and stay silent, type 34).
+            if (fished != sFished && hp <= 0) {
+                static u64 sWaitAt = 0;
+                static u32 sWaitFor = 0;
+                static bool sWaitLogged = false;
+                if (sWaitFor != fished) {
+                    sWaitFor = fished;
+                    sWaitAt = SDL_GetTicks();
+                    sWaitLogged = false;
+                }
+                if (!sWaitLogged && SDL_GetTicks() - sWaitAt > 1500) {
+                    sWaitLogged = true;
+                    log("[access] hooked type %u reads no health (Boo record %d)", rd32(fished + kActType), booHp);
+                }
+                goto healthDone;
+            }
+            {
+            s32& full = sFull.emplace(fished, std::max(hp, 1)).first->second;
+            full = std::max(full, hp);  // healed, or another ghost in a reused actor
+            const int quarter = std::clamp(int((hp * 4 + full - 1) / full), 0, 4);  // 4 at full, 3 at 75 percent or below...
+            if (fished != sFished) {
+                sFished = fished;
+                sQuarter = quarter;
+                // Named, so the numbers are not taken for Luigi's own "Health" lines.
+                const u32 type = rd32(fished + kActType);
+                const std::string who = isBoss(type) ? std::string(bossWord(type)) : ghostWord(type);
+                if (hp > 0) say(who + ", " + std::to_string(quarter * 25) + " percent", false);
+                log("[access] hooked type %u, health %d of %d", type, hp, full);
+            } else if (hp > 0 && quarter < sQuarter) {
+                sQuarter = quarter;
+                say(std::to_string(quarter * 25) + " percent");
+            }
+            }
+        }
+    healthDone:;
+    }
+    // The Observatory: while the meteor is about, the moon is what the lock, the throw and its steering
+    // aim at. A meteor on the nozzle can drop out of the room's list, so the lock holds for a while after
+    // it was last seen: before, the throw found no target and went where the nozzle happened to point.
+    static u64 sMeteorSeen = 0;
+    if (rd32(kCurMap) == kMansionMap && nameIndex == kObservatory && !lockBoss)
+        for (const Target& t : targets)
+            if (t.kind == Kind::Thrown && t.type == kTypeMeteor) sMeteorSeen = SDL_GetTicks();
+    // Flag 50: the moon is broken (the meteor's hit sequence, fn_80182900 -> fn_80037750, sets it). Then
+    // the lock is done, and it is said once.
+    const bool moonBroken = flagOn(kFlagMoonBroken);
+    static bool sMoonWas = true;
+    if (rd32(kCurMap) == kMansionMap && nameIndex == kObservatory && moonBroken && !sMoonWas) {
+        say("The meteor hit the moon. Mario's star waits at the end of the path of light.", false);
+        log("[access] the moon is broken (flag 50)");
+    }
+    sMoonWas = moonBroken;  // starts true: a game loaded with the moon already broken says nothing
+    const bool moonLock = rd32(kCurMap) == kMansionMap && nameIndex == kObservatory && !lockBoss && !moonBroken && sMeteorSeen != 0 &&
+                          (SDL_GetTicks() - sMeteorSeen < kMeteorHoldMs || rd32(luigi + 0x10EC) != 0);
+    const Target moon{Kind::Thrown, kMoon, 0, 0, kTypeMeteor};  // type: steerShot carries the meteor itself
+    if (moonLock) {
+        sLockBoss = kMoon;
+        sLockBossSet = true;
+        static u32 sSaidRun = ~0u;
+        if (sSaidRun != runCount() && set.bossLock) {
+            sSaidRun = runCount();
+            say("The meteor is in Go to under Thrown. Hold the right trigger: the vacuum turns to it. Once you hold it, the left trigger throws it at the moon.", false);
+            if (std::getenv("LM_ACCESS_WORLD_LOG"))
+                std::printf("[world] moon point 80385F98: %.1f,%.1f,%.1f / %.1f,%.1f,%.1f\n", rdf(0x80385F98), rdf(0x80385F9C), rdf(0x80385FA0), rdf(0x80385FA4), rdf(0x80385FA8), rdf(0x80385FAC));
+        }
+    }
+    // Slim Bankshot: the balls he plays are vacuumed and thrown back at him, and a hit stuns him. He is
+    // a portrait ghost, not a boss, so here he is what the ball lock, the throw and its steering aim at.
+    // Nana is fought the same way with her yarn balls (the user asked for her aim too).
+    const Target* slim = nullptr;
+    if (rd32(kCurMap) == kMansionMap && (nameIndex == kBilliardsRoom || nameIndex == kNanasRoom) && !lockBoss && !cleared)
+        for (const Target& t : targets)
+            if (t.kind == Kind::Ghost && ghostWord(t.type) == (nameIndex == kNanasRoom ? "Nana" : "Slim Bankshot")) slim = &t;
+    if (slim) {
+        sLockBoss = slim->pos;
+        sLockBossSet = true;
+    }
+    const Target* throwAt = lockBoss ? lockBoss : slim ? slim : moonLock ? &moon : nullptr;
+    if (std::getenv("LM_ACCESS_SLIM_LOG") && (nameIndex == kBilliardsRoom || nameIndex == kNanasRoom)) {  // test aid: the fight's positions twice a second
+        static u64 sAt = 0;
+        if (SDL_GetTicks() - sAt > 500) {
+            sAt = SDL_GetTicks();
+            std::string balls;
+            for (const Target& t : targets)
+                if (t.kind == Kind::Thrown) balls += " " + std::to_string(t.type) + "@" + std::to_string(int(t.pos.x)) + "," + std::to_string(int(t.pos.y)) + "," + std::to_string(int(t.pos.z));
+            std::printf("[slim] luigi %.0f,%.0f,%.0f R %u%s nozzle %08X slim %s cleared %d balls:%s\n", l.x, l.y, l.z, triggerRight, (button & PAD_TRIGGER_R) ? "b" : "", rd32(luigi + 0x10EC),
+                        slim ? (std::to_string(int(slim->pos.x)) + "," + std::to_string(int(slim->pos.y)) + "," + std::to_string(int(slim->pos.z)) + " health " + std::to_string(s16(rd16(slim->id + 0xFC)))).c_str() : "none", int(cleared), balls.c_str());
         }
     }
     // The moment something is truly on the nozzle, which the game's own slots show. A drop with the
@@ -2745,32 +3245,18 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
         if (sWasOn && !on && SDL_GetTicks() - sLeftAt > 1000)
             log("[access] held object dropped: right trigger %u%s, luigi flags %08X, health %d", triggerRight, (button & PAD_TRIGGER_R) ? " (button)" : "",
                 rd32(luigi + kActFlags), int(s16(rd16(luigi + kHealth))));
-        if (on && !sWasOn && lockBoss) say("Got it. Left trigger throws at " + std::string(bossWord(lockBoss->type)) + ".");
+        if (on && !sWasOn && throwAt) say("Got it. Left trigger throws at " + (lockBoss ? std::string(bossWord(lockBoss->type)) : slim ? ghostWord(slim->type) : std::string("the moon")) + ".");
         sWasOn = on;
     }
     // Only where throwing back is the way to win: boss fights, Nana's yarn and Slim's billiard balls
     // (the user: Neville's books do not need it). The Nursery's ball needs no lock until Chauncey is
     // up and fighting.
-    // The Observatory: while the meteor is about, the moon is what the lock and the throw aim at.
-    bool moonLock = false;
-    if (rd32(kCurMap) == kMansionMap && nameIndex == kObservatory && !lockBoss)
-        for (const Target& t : targets) moonLock |= t.kind == Kind::Thrown && t.type == kTypeMeteor;
-    const Target moon{Kind::Thrown, kMoon, 0, 0, 0};
-    if (moonLock) {
-        sLockBoss = kMoon;
-        sLockBossSet = true;
-        static u32 sSaidRun = ~0u;
-        if (sSaidRun != runCount() && set.bossLock) {
-            sSaidRun = runCount();
-            say("The meteor is in Go to under Thrown. Hold the right trigger: the vacuum turns to it. Once you hold it, the left trigger throws it at the moon.", false);
-        }
-    }
     const bool throwRoom = rd32(kCurMap) == kMansionMap && (moonLock || ((nameIndex == kNanasRoom || nameIndex == kBilliardsRoom) && !cleared));
-    holdObject(luigi, l, lockBoss, targets, !lockBoss && !throwRoom, button, triggerLeft, triggerRight);
-    steerShot(lockBoss, targets);
+    holdObject(luigi, l, throwAt, targets, !lockBoss && !throwRoom, button, triggerLeft, triggerRight);
+    steerShot(throwAt, targets);
     // Mr. Luggs' food takes the same nozzle lock as a boss, while the vacuum runs near it.
     const bool foodLock = !lockBoss && foodHere && waiters == 0 && candlesOut == 0 && flatDistance(food.pos, l) < kFoodLock;  // only once he eats and the waiters are caught
-    if (!walking) lockAim(luigi, l, moonLock ? &moon : foodLock ? &food : lockBoss, open && !foodLock, foodLock ? std::vector<Target>{} : targets, button, triggerRight, stickX, stickY, substickX, substickY);
+    if (!walking) lockAim(luigi, l, moonLock ? &moon : foodLock ? &food : throwAt, open && !foodLock, foodLock ? std::vector<Target>{} : targets, button, triggerRight, stickX, stickY, substickX, substickY);
     pullShadow(luigi, l, targets, button, triggerRight);
     if (lockBoss || throwRoom) pullObject(luigi, l, targets, button, triggerRight);
     {
@@ -2803,7 +3289,10 @@ void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY,
             }
         }
         pulse(sGhost, ghost && cueOn(aimed.kind) ? &aimed : nullptr, l, 3, 30);
-        pulse(sThrown, thrown, l, 2, 20);  // the fastest cue: these come at Luigi
+        // The fastest cue: these come at Luigi. Silent while something is on the nozzle: that is the
+        // object he holds, not one coming at him (the user).
+        const bool onNozzle = rd32(luigi + 0x10EC) != 0 || rd32(luigi + 0x10F0) != 0 || rd32(luigi + 0x10F4) != 0 || rd32(luigi + 0x10F8) != 0;
+        pulse(sThrown, onNozzle ? nullptr : thrown, l, 2, 20);
         Target horseTone;
         if (horse) (horseTone = *horse).kind = Kind::Horse;
         pulse(sHorse, horse ? &horseTone : nullptr, l, 2, 20);
@@ -2875,6 +3364,7 @@ bool candlesUnlit() {
     return sCandlesOut && gu::inMem1(luigi) && sCandlesRoom == rd32(luigi + kActRoom) >> 24;
 }
 bool roomCleared(std::uint32_t nameIndex) { return nameLit(nameIndex); }
+bool hasElementMedal(std::uint32_t element) { return hasMedal(element); }
 void noteBooManager(std::uint32_t manager) { sBooManager = manager; }
 
 }  // namespace recomp::access

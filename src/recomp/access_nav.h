@@ -67,6 +67,9 @@ bool furnitureRow(std::uint32_t row, float out[3]);
 // The player pressed A: says what furniture Luigi is facing, if any.
 void pressedA(float x, float z, float facingX, float facingZ, bool roomDark);
 void noteVisited(std::uint32_t id);  // Luigi has been to this object: the menu says so
+// The furniture table row a Boo hides in now in Luigi's room (watchBoos), ~0u for none: the Go to
+// menu marks that piece and lists the Boo under Hidden (the user asked for it, 2026-11-22).
+void setBooRow(std::uint32_t row);
 
 // Test aid LM_ACCESS_NAV_AUDIT: plots between the doors of each room and logs the failures.
 struct AuditDoor {

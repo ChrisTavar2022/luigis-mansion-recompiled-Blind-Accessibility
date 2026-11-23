@@ -121,6 +121,8 @@ std::vector<Field> fields() {
         flag("accessibility", "cue_horse", sSettings.accessibility.cueHorse),
         flag("accessibility", "cue_platform", sSettings.accessibility.cuePlatform),
         flag("accessibility", "hook_rumble", sSettings.accessibility.hookRumble),
+        flag("accessibility", "ghost_health", sSettings.accessibility.ghostHealth),
+        flag("accessibility", "pull_rumble", sSettings.accessibility.pullRumble),
         flag("accessibility", "cue_scene_start", sSettings.accessibility.cueSceneStart),
         flag("accessibility", "cue_scene_end", sSettings.accessibility.cueSceneEnd),
         flag("accessibility", "cue_dialogue_end", sSettings.accessibility.cueDialogueEnd),

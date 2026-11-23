@@ -397,6 +397,8 @@ struct AccessibilitySettings {
     // Each cue's own volume, percent, by access::Cue number (kCueLevelKeys in settings.cpp names them).
     int cueLevel[29] = {100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
     bool hookRumble = true;  // a short buzz when the vacuum hooks a ghost or a Boo
+    bool pullRumble = true;   // while a ghost is on the vacuum, rumble guides the pull: strongest pulling straight away
+    bool ghostHealth = true;  // the health of a ghost or boss on the vacuum, said as it falls
     bool cueSceneStart = true;
     bool cueSceneEnd = true;
     bool cueDialogueEnd = true;

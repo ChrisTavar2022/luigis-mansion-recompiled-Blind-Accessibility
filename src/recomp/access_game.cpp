@@ -9,6 +9,7 @@
 // Choices (fn_80043F14 sets one up, fn_80043FA8 moves the cursor): four 0x80 byte text buffers and
 // state words (4 = offered), and the selected index.
 #include "recomp/access.h"
+#include "recomp/controls.h"
 #include "recomp/access_nav.h"
 
 #include "port/install.h"
@@ -244,7 +245,15 @@ clock::time_point sCaughtAt{};
 void pollCaught() {
     std::lock_guard lk(sCaughtM);
     if (sCaught.empty() || clock::now() - sCaughtAt < std::chrono::seconds(1)) return;
-    for (const auto& [name, count] : sCaught) say((count > 1 ? std::to_string(count) + " " : std::string()) + name + " caught", false);
+    // "Gold Ghost caught", "3 Gold Ghosts caught", "4 Mice caught". Names of one person or pair stay as they are.
+    const auto plural = [](const std::string& n) {
+        if (n.size() >= 5 && n.compare(n.size() - 5, 5, "Mouse") == 0) return n.substr(0, n.size() - 5) + "Mice";
+        if (n.size() >= 5 && n.compare(n.size() - 5, 5, "Ghost") == 0) return n + "s";
+        if (n.size() >= 3 && n.compare(n.size() - 3, 3, "Boo") == 0) return n + "s";
+        if (!n.empty() && n.back() == 'r') return n + "s";  // Purple Puncher, Purple Bomber, Ceiling Surprise stays
+        return n;
+    };
+    for (const auto& [name, count] : sCaught) say((count > 1 ? std::to_string(count) + " " + plural(name) : name) + " caught", false);
     sCaught.clear();
 }
 
@@ -329,7 +338,8 @@ void pollFileMenu() {
     switch (screen) {
     case kScreenFiles: {
         const u32 cursor = rd8(menu + kFileCursor);
-        heading = "Which file would you like to load? On a saved file, Y copies, and B on an Xbox controller erases.";
+        // The game's Y copies and X erases: named as the controller in hand calls them.
+        heading = "Which file would you like to load? On a saved file, " + controls::faceButtonName('Y') + " copies, and " + controls::faceButtonName('X') + " erases.";
         item = positioned(cursor < kFileCount ? fileSummary(cursor) : std::string("Options"), cursor, 4);
         break;
     }
@@ -528,11 +538,11 @@ constexpr RoomHint kRoomHints[] = {
     {47, When::JustCleared, "The white chest on the left table holds the ice medal. Take the floor emblem up to the ceiling, then the ceiling emblem down onto the table, and press A at the chest."},
     {40, When::Dark, "Light all five candelabras with fire, then walk to the middle of the room: the flames go out and the ghosts appear. Until this room is lit, its door to the Observatory leads back in here."},
     {41, When::Dark, "Press A at the telescope in the search view to look at the moon. The walls fade and a small balcony opens. A shining meteor flies in: vacuum it up, then throw it at the moon. A path of light then leads out to Mario's star."},
-    {46, When::Dark, "Knock over the yarn basket, then vacuum a ball and throw it at Nana. Three hits show her heart."},
-    {45, When::Dark, "Pull back the curtain from the left wall, and dodge her water. Spray her with ice, then vacuum."},
-    {25, When::Dark, "Spin the helicopter mobile on the ceiling with the vacuum. Play hide and seek: leave, come back, and vacuum the boxes. The ones that shake hold the twins. Vacuum the car and plane first."},
-    {12, When::Dark, "Slim shoots balls. Vacuum one and throw it at him, three times, to show his heart. Look for his floating cue."},
-    {13, When::Dark, "Press A at the projector. The ghosts are invisible: watch for puffs of smoke. Seven of them."},
+    {46, When::Dark, "Knock over the yarn basket beside her chair: it is in the Go to menu under Furniture. Then hold the right trigger to pull in a yarn ball, and the left trigger throws it at Nana. Three hits show her heart."},
+    {45, When::Dark, "Miss Petunia is in the bathtub, behind its curtain: the tub is in the Go to menu under Furniture, and the walk locks on for the vacuum. Pull the curtain back, dodge her water, spray her with ice, then vacuum."},
+    {25, When::Dark, "Spin the helicopter mobile on the ceiling with the vacuum. Play hide and seek: leave, come back, and vacuum the boxes. The ones that shake hold the twins: once the boxes are out they are in the Go to menu under Furniture, and the mod says which ones shake. Vacuum the car and plane first."},
+    {12, When::Dark, "Slim shoots billiard balls. Hold the right trigger: the vacuum turns to a ball. Once you hold one, the left trigger throws it at him. Three hits show his heart."},
+    {13, When::Dark, "Press A at the projector, which is in the Go to menu under Furniture. Seven invisible ghosts come out: the ghost tone follows them while they cannot be seen, so flash and vacuum where it sounds."},
     {52, When::Dark, "Shake the animal heads to bring out water ghosts. Spray them with ice."},
     {67, When::Blackout, "Press A at the generator's red switch in the right corner to bring back the power."},
     {63, When::Dark, "Vacuum the dirt off the floor before you fight, and shake the barrels to bring out the ghosts."},
@@ -704,6 +714,68 @@ std::string lockedDoorText() {
 // The locked doors Luigi holds the key to, from the game's own records (doorLock): "Your key opens the
 // Tea Room, on the second floor." A door between a room and a hallway is named after the room. Empty
 // when he holds no unused key.
+// A room's name for a sentence: "the Kitchen", "the Twins' Room" (its own name already has "The").
+std::string theRoom(u32 number) {
+    const std::string name = roomName(number);
+    return name.rfind("The ", 0) == 0 ? "the " + name.substr(4) : "the " + name;
+}
+
+// A door record, said for a key: "the door between the Dining Room and the Kitchen, on the first
+// floor", "the Billiards Room, on the first floor" (a room and a hallway), or for two hallways "a
+// hallway door near the Parlor".
+std::string doorText(u32 doors, u32 d) {
+    const u32 a = rd8(d + 0x1A), b = rd8(d + 0x1B);
+    std::string name;
+    if (*roomName(a) && *roomName(b)) name = "the door between " + theRoom(a) + " and " + theRoom(b);
+    else if (*roomName(a) || *roomName(b)) name = theRoom(*roomName(a) ? a : b);
+    else {
+        name = "a hallway door";
+        // Between two hallways: near the closest door of a named room on its floor.
+        const float x = float(s32(rd32(d + 8))), y = float(s32(rd32(d + 0xC))), z = float(s32(rd32(d + 0x10)));
+        float best = 1e30f;
+        for (u32 j = 0; j < 128; j++) {
+            const u32 e = doors + j * 0x1C;
+            if (rd8(e) == 0) break;
+            const u32 ea = rd8(e + 0x1A), eb = rd8(e + 0x1B);
+            const u32 other = *roomName(ea) ? ea : eb;
+            if (!*roomName(other) || std::abs(float(s32(rd32(e + 0xC))) - y) > 300.0f) continue;
+            const float dist = std::hypot(float(s32(rd32(e + 8))) - x, float(s32(rd32(e + 0x10))) - z);
+            if (dist < best) {
+                best = dist;
+                name = "a hallway door near " + theRoom(other);
+            }
+        }
+    }
+    // Doors stand 150 or 275 above their floor: the door's own height gives its floor.
+    const s32 y = s32(rd32(d + 0xC));
+    return name + ", " + (y < -200 ? "in the basement" : y < 400 ? "on the first floor" : y < 1000 ? "on the second floor" : y < 1600 ? "on the third floor" : "on the roof");
+}
+
+// What a key unlocks, from the game's own key table: two door numbers per key at 0x803A47B0 + key * 2
+// (0xFF none), filled at map load; fn_8001B0C8 unlocks both. A door number is door record +7. Empty
+// when the table names no door.
+std::string keyDoorsText(u32 key) {
+    constexpr u32 kKeyDoors = 0x803A47B0, kKeys = 80;
+    const u32 map = rd32(kMapTable + 4 * rd32(kCurMap));
+    const u32 doors = gu::inMem1(map) ? rd32(map + kMapDoors) : 0;
+    if (!gu::inMem1(doors) || rd32(kCurMap) != kMansionMap || key >= kKeys) return "";
+    std::vector<std::string> opens;
+    for (u32 side = 0; side < 2; side++) {
+        const u32 door = rd8(kKeyDoors + key * 2 + side);
+        if (door == 0xFF) continue;
+        for (u32 i = 0; i < 128; i++) {
+            const u32 d = doors + i * 0x1C;
+            if (rd8(d) == 0) break;
+            if (rd8(d + 7) != door) continue;
+            const std::string line = doorText(doors, d);
+            if (std::find(opens.begin(), opens.end(), line) == opens.end()) opens.push_back(line);
+        }
+    }
+    std::string text;
+    for (size_t i = 0; i < opens.size(); i++) text += (i == 0 ? "" : i + 1 == opens.size() ? ", and " : ", ") + opens[i];
+    return text;
+}
+
 std::string heldKeysText() {
     const u32 map = rd32(kMapTable + 4 * rd32(kCurMap));
     const u32 doors = gu::inMem1(map) ? rd32(map + kMapDoors) : 0;
@@ -715,33 +787,7 @@ std::string heldKeysText() {
         if (rd8(d) == 0) break;
         const DoorLock lock = doorLock(rd8(d + 7));
         if (!lock.locked || !lock.held) continue;
-        const u32 a = rd8(d + 0x1A), b = rd8(d + 0x1B);
-        const u32 room = *roomName(a) ? a : b;  // the room, or a hallway when both are
-        std::string name = *roomName(room) ? std::string("the ") + roomName(room) : std::string("a hallway door");
-        // Between two hallways: near the closest door of a named room on its floor.
-        if (!*roomName(room)) {
-            const float x = float(s32(rd32(d + 8))), y = float(s32(rd32(d + 0xC))), z = float(s32(rd32(d + 0x10)));
-            float best = 1e30f;
-            for (u32 j = 0; j < 128; j++) {
-                const u32 e = doors + j * 0x1C;
-                if (rd8(e) == 0) break;
-                const u32 ea = rd8(e + 0x1A), eb = rd8(e + 0x1B);
-                const char* other = *roomName(ea) ? roomName(ea) : roomName(eb);
-                if (!*other || std::abs(float(s32(rd32(e + 0xC))) - y) > 300.0f) continue;
-                const float dist = std::hypot(float(s32(rd32(e + 8))) - x, float(s32(rd32(e + 0x10))) - z);
-                if (dist < best) {
-                    best = dist;
-                    name = std::string("a hallway door near the ") + other;
-                }
-            }
-            if (name == "a hallway door near the The Twins' Room") name = "a hallway door near the Twins' Room";
-            if (name == "a hallway door near the The Artist's Studio") name = "a hallway door near the Artist's Studio";
-        }
-        if (name == "the The Twins' Room" || name == "the The Artist's Studio") name = name.substr(4);
-        // Doors stand 150 or 275 above their floor: the door's own height gives its floor.
-        const s32 y = s32(rd32(d + 0xC));
-        const char* floor = y < -200 ? "in the basement" : y < 400 ? "on the first floor" : y < 1000 ? "on the second floor" : y < 1600 ? "on the third floor" : "on the roof";
-        std::string line = name + ", " + floor;
+        const std::string line = doorText(doors, d);
         if (std::find(opens.begin(), opens.end(), line) == opens.end()) opens.push_back(line);
     }
     if (opens.empty()) return "";
@@ -964,11 +1010,25 @@ void pollStatus() {
         sHealthMap = rd32(kCurMap);
     }
     const bool settled = clock::now() - sMapStart > kMapSettle;
+    // Health that runs down a point at a time is said once it stops, or once a second while it runs,
+    // not at every point (53 lines in one drain in a test).
+    static bool sHealthPending = false;
+    static clock::time_point sHealthChanged{}, sHealthSaid{};
     if (sound && health != sHealth) {
         // A point at a time is the refill setting, which says when it is full.
         const bool refilling = health == sHealth + 1 && port::settings().accessibility.healthRefill;
-        if (sHealth > 0 && health > 0 && settled && !refilling) say("Health " + std::to_string(health), false);  // 0: luigiDown
+        if (sHealth > 0 && health > 0 && settled && !refilling) {
+            if (!sHealthPending) sHealthSaid = clock::now();  // a lone change waits only the short pause
+            sHealthPending = true;
+            sHealthChanged = clock::now();
+        }
+        if (health <= 0) sHealthPending = false;  // luigiDown speaks
         sHealth = health;
+    }
+    if (sHealthPending && sound && (clock::now() - sHealthChanged > std::chrono::milliseconds(300) || clock::now() - sHealthSaid > std::chrono::seconds(1))) {
+        sHealthPending = false;
+        sHealthSaid = clock::now();
+        say("Health " + std::to_string(health), false);
     }
     if (sound && health > 0) pollRoom(luigi);
     if (sound) pollElement(luigi, settled);
@@ -1245,8 +1305,14 @@ void watchMemory() {
 
 bool gamePaused() { return sPause.running(); }
 
-void keyCollected(u32 room) {
+void keyCollected(u32 room, u32 key) {
     if (port::usCodeFeature() != port::Avail::Yes) return;
+    // The game's own key table first: the guides' list below only when it names no door.
+    const std::string doors = keyDoorsText(key);
+    if (!doors.empty()) {
+        say("This key opens " + doors + ".", false);
+        return;
+    }
     for (const RoomKey& key : kRoomKeys)
         if (key.room == room) {
             say(std::string("This key opens ") + key.opens + ".", false);
@@ -1334,6 +1400,10 @@ void noteCaught(u32 type) {
 
 std::string ghostWord(u32 type) {
     return type < kGhostTypeCount ? ghostName(gameText(rd32(kGhostTypes + type * kGhostTypeSize + kGhostTypeName), 16)) : "Ghost";
+}
+
+void booCaught(int caught) {
+    if (port::usCodeFeature() == port::Avail::Yes) say("Boo caught, " + std::to_string(caught) + " of 50", false);
 }
 
 void ghostCaught(u32 type) {

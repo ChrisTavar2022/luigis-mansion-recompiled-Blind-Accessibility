@@ -26,16 +26,17 @@ Cleared blind by the user. Added 2026-11-06: Bogmire hit speech, shadow pull, Mr
 - Second floor burning door to the Tea Room: `eldoor02`, at the top of the stairwell from the Rec Room's hallway door. In Go to under Elements; the stairwell says it is on fire and where water is (Courtyard spirit). Stairs route tested 2026-11-18.
 - Biff Atlas: "Hit 1 of 3" from the game's counter, tested 2026-11-18.
 - Tea Room: plates fly (types 140/141 `oufo1`/`oufo2`, under the thrown damage setting since 2026-11-18; 147 `ifly` is the Kitchen's), emblems to the ceiling and onto the table for the ice medal chest: done (above). Cheese at the back: search view aim.
-- Sparks (explode when vacuumed) and bowling balls: probably types 70/71 `poo1`/`poo2` and 72/73 `ball1`/`ball2`, both with the ghost flag, so they get the ghost tone and the word "Ghost". Open: confirm in play, then name them and warn not to vacuum Sparks.
+- Sparks (types 70/71 `poo1`/`poo2`): named, with a warning not to vacuum them. Bowling balls (72/73 `ball1`/`ball2`) and the Purple Bomber's bomb (74 `bomb1`) carry the ghost flag but are now thrown objects (incoming cue, "Bowling ball", "Bomb"), shown only while visible, never pulled. Done 2026-11-22, not seen in play.
 - Gold mouse in the second floor hallway: ghost flag, so ghost tone and "Gold Mouse".
 - Astral Hall: Candles in Go to.
 - Observatory: telescope (search view aim), meteor (type 228 `star`, generator star_41_1): open: add to the thrown list and the lock, so it can be thrown at the moon. Then the star on the winding path.
 - Washroom 2: water above the toilet, Elements.
-- Nana: yarn in the thrown list.
-- Bathroom (Petunia): curtain, ice. Hint exists.
-- Twins' Room: mobile on the ceiling, then hide and seek: the twins are in two of five boxes (types 124 to 128 `ibox`, generator `gemini_box`), found by which ones shake under the vacuum. Open: say which boxes hold them, or a tone.
-- Billiards Room: billiard balls in the thrown list.
-- Projection Room: seven invisible ghosts that show by smoke puffs. Open: check whether the ghost tone follows them while invisible.
+- Nana: yarn in the thrown list. 2026-11-22: "Yarn basket" in Go to (table o_tuku1, row 382; the basket itself is actor type 169 `okeito1`, put out by her fight), Nana the throw target like Slim, the ball pull leaves yarn still in the basket. Open: what knocks the basket over (vacuum and A did nothing in a teleported test, where her fight never began).
+- Bathroom (Petunia): the bathtub (bath45) in Go to with a vacuum lock for its curtain, hint rewritten. Done 2026-11-22, untested in her fight.
+- Twins' Room: mobile on the ceiling, then hide and seek: the twins are in two of five boxes (types 124 to 128 `ibox`, generator `gemini_box`), found by which ones shake under the vacuum. Done 2026-11-22: the boxes are "Toy box 1" to "5" in Go to under Furniture (vacuum lock), and the box in front of the running vacuum is said to shake ("A twin is inside") or not, once each, noted in the menu. The shake is read from the box moving or a twin (types 49/50) within 80 of it; logged as `[access] twin box`. Tested with spawned empty boxes ("does not shake"); the real hide and seek not reached in a test.
+- Billiards Room: billiard balls in the thrown list; Slim's ball lock and steered throws (2026-11-21); hint rewritten without "look for his floating cue".
+- Projection Room: the ghost tone now follows ghosts there while they are invisible (alpha 0, not hidden), as a sighted player follows their shadows. The projector is in Go to with "press A at it to start the film". Hint rewritten. Done 2026-11-22; the ghosts did not come out in a teleported test.
+- Mirror Room (Area 2): its Mirror Ghosts are invisible in the room (alpha 0); the ghost tone follows them since 2026-11-22.
 - Fortune-teller's Room: flash the crystal ball, search view on her (crystal ball by search view aim), then A five times. Hint exists.
 - Safari Room: cheese (search view aim), animal heads, water ghosts, Garbage Can Ghosts (banana warnings).
 - Boolossus: phases and lock built, unplayed.

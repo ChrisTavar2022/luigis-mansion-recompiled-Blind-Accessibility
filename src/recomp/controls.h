@@ -4,6 +4,8 @@
 // shaping and rumble. Saved in settings.ini; applied to Aurora's PAD live.
 #include <dolphin/types.h>
 
+#include <string>
+
 union SDL_Event;
 struct PADStatus;
 
@@ -23,7 +25,16 @@ void beforeRead();
 void afterRead(PADStatus* status);
 // PADControlMotor with the port's rumble setting applied.
 void controlMotor(u32 chan, u32 cmd);
-// A short buzz on port 1's gamepad, for accessibility cues; nothing while the game rumbles.
+// A short buzz on port 1's gamepad, for accessibility cues, over the game's own rumble.
 void accessPulse(u32 ms);
+// Port 1's two motors for the accessibility layer (0..1 each) for ms, over the game's own rumble.
+void accessRumble(float low, float high, u32 ms);
+// The gamepad button (SDL_GamepadButton) bound to the GameCube A (b false) or B button on port 1's
+// gamepad, so the accessibility menus confirm and close with the same buttons as the game: Nintendo
+// pads have A on the right, other pads by position. -1: no gamepad, or not bound to a button.
+int menuButton(bool b);
+// What the player's controller calls the button bound to the GameCube A, B, X or Y ('A'...'Y') on port
+// 1: "B" on an Xbox pad for the game's X, "Circle" on a PlayStation pad. The letter itself with no gamepad.
+std::string faceButtonName(char gc);
 
 }  // namespace recomp::controls

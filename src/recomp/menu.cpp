@@ -785,6 +785,9 @@ void accessibilityTab() {
             sDirty |= ImGui::Checkbox("Boss announcements", &a.bossSpeech);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Says a boss's health as it drops, when it vanishes and returns, what is being thrown, and each phase of the fight.");
+            sDirty |= ImGui::Checkbox("Speak ghost health while vacuuming", &a.ghostHealth);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("The health of a ghost or boss on the vacuum, by quarters: 100 percent when it is hooked, then 75, 50 and 25 percent as it drops.");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Gameplay", nullptr, envTab("Gameplay"))) {
@@ -796,7 +799,7 @@ void accessibilityTab() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Press the right trigger with a ball or other object in reach, and the vacuum locks on. You can let go, and it stays on until you press the left trigger to throw.");
             sDirty |= ImGui::Checkbox("Lock on to bosses", &a.bossLock);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("In a boss fight, holding the vacuum turns the nozzle to the nearest ball, or to the boss when it is stunned or a ball is held. A throw then goes straight at the boss from anywhere. Moving the right stick yourself takes over.");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("In a boss fight, and against Slim Bankshot, holding the vacuum turns the nozzle to the nearest ball, or to the boss when it is stunned or a ball is held. A throw then goes straight at the boss from anywhere. Moving the right stick yourself takes over.");
             sDirty |= ImGui::Checkbox("Easier boss hits", &a.easierBossHits);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("A ball or other object you throw is steered into the boss when it passes near. Turn this off for the original, harder game.");
@@ -859,7 +862,10 @@ void accessibilityTab() {
                 ImGui::SetTooltip("All cues together. Pressing both shoulder buttons in the game turns every cue off, and again turns them back on.");
             sDirty |= ImGui::Checkbox("Vibrate when a ghost is hooked", &a.hookRumble);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip("A buzz when the vacuum hooks a ghost or a Boo, and a light one every second and a half while it stays on. Uses the controller's rumble setting.");
+                ImGui::SetTooltip("A buzz when the vacuum hooks a ghost or a Boo. Uses the controller's rumble setting.");
+            sDirty |= ImGui::Checkbox("Vibration guides the pull", &a.pullRumble);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("While a ghost is on the vacuum, the controller rumbles to show the way to pull: full and steady when the left stick points straight away from the ghost, weaker the further off. With the stick at rest, a light tap says it is still hooked. Off: a light buzz every second and a half instead.");
             ImGui::Separator();
             ImGui::TextUnformatted("Audio cues. A turns a cue on or off, Y plays a sample of it, and left and right change its own volume. Object sounds and Ghost sounds above turn whole groups off.");
             using recomp::access::Cue;
@@ -868,34 +874,34 @@ void accessibilityTab() {
                 Cue cue;
                 bool& on;
             } kCues[] = {
-                {"Chest: two rising notes", Cue::Chest, a.cueChest},
-                {"Element medal chest: a bright high leap", Cue::Medal, a.cueMedal},
-                {"One of Mario's items, his hat, letter, star, shoe or glove: a jump up an octave and back", Cue::MarioItem, a.cueMarioItem},
-                {"Element spirit, once you have its medal: a soft falling step", Cue::Spirit, a.cueSpirit},
+                {"Chest: a metal latch clicking", Cue::Chest, a.cueChest},
+                {"Element medal chest: three bright electronic notes", Cue::Medal, a.cueMedal},
+                {"One of Mario's items, his hat, letter, star, shoe or glove: a rising power-up sound", Cue::MarioItem, a.cueMarioItem},
+                {"Element spirit, once you have its medal: a quick rising sweep", Cue::Spirit, a.cueSpirit},
                 {"Key: a metal tink", Cue::Key, a.cueKey},
-                {"Heart: two low falling notes", Cue::Heart, a.cueHeart},
-                {"Treasure: one high note", Cue::Treasure, a.cueTreasure},
+                {"Heart: a soft low bong", Cue::Heart, a.cueHeart},
+                {"Treasure: clinking chips, like a pile of riches", Cue::Treasure, a.cueTreasure},
                 {"Coins and bills: the key's metal tink, higher", Cue::Money, a.cueMoney},
-                {"Door: a creaking door", Cue::Door, a.cueDoor},
-                {"Ghost: a low falling tone", Cue::Ghost, a.cueGhost},
-                {"Ghost in your flashlight: a bright rising tone", Cue::GhostAimed, a.cueGhostAimed},
-                {"Banana peel, a hazard: a sharp clashing tone", Cue::Banana, a.cueBanana},
-                {"Toad: two bright rising notes", Cue::Toad, a.cueToad},
-                {"Thrown object, such as a ball, book or bomb: a bouncing ball", Cue::Thrown, a.cueThrown},
+                {"Door: a kick on a wooden door", Cue::Door, a.cueDoor},
+                {"Ghost: an eerie wobbling sound", Cue::Ghost, a.cueGhost},
+                {"Ghost in your flashlight: a rising sweep", Cue::GhostAimed, a.cueGhostAimed},
+                {"Banana peel, a hazard: a short warning buzz", Cue::Banana, a.cueBanana},
+                {"Toad: a friendly chime", Cue::Toad, a.cueToad},
+                {"Thrown object, such as a ball, book or bomb: a cartoon boing", Cue::Thrown, a.cueThrown},
                 {"Chauncey's rocking horse: a slow, heavy creak", Cue::Horse, a.cueHorse},
                 {"Moving floor, such as the Ball Room's spinning floor or the treadmill: a footstep on and off, and a soft clack while you ride it", Cue::PlatformStep, a.cuePlatform},
-                {"A person to talk to, such as the professor: a soft rise and fall", Cue::Npc, a.cueNpc},
-                {"A boss: a heavy low rise", Cue::Boss, a.cueBoss},
-                {"A ghost's heart is showing, so vacuum it now: a fast double rise", Cue::GhostHeart, a.cueGhostHeart},
-                {"The furniture a Boo is hiding in, in a cleared room: a wavering high tone", Cue::Boo, a.cueBoo},
-                {"A candle stand is fully lit and needs no more fire: a warm rising chime", Cue::Candle, a.cueCandle},
-                {"The vacuum has locked on to an object: two quick high notes", Cue::Holding, a.cueHolding},
-                {"You can throw at the boss now, press the left trigger: a fast bright pulse", Cue::CanThrow, a.cueCanThrow},
-                {"Your flashlight is on a ghost: a quick high rise", Cue::GhostLit, a.cueGhostLit},
-                {"The vacuum has hooked a ghost, so pull away from it: a deep jump of an octave", Cue::GhostHooked, a.cueGhostHooked},
-                {"A scene starts and you lose control of Luigi: two low rising notes", Cue::SceneStart, a.cueSceneStart},
-                {"The scene ended and you have control: two low falling notes", Cue::SceneEnd, a.cueSceneEnd},
-                {"Dialogue is over: one soft note", Cue::DialogueEnd, a.cueDialogueEnd},
+                {"A person to talk to, such as the professor: a questioning call", Cue::Npc, a.cueNpc},
+                {"A boss: a heavy low bell", Cue::Boss, a.cueBoss},
+                {"A ghost's heart is showing, so vacuum it now: a bright glass chime", Cue::GhostHeart, a.cueGhostHeart},
+                {"The furniture a Boo is hiding in, in a cleared room: a humming shimmer", Cue::Boo, a.cueBoo},
+                {"A candle stand is fully lit and needs no more fire: the rush of a flame", Cue::Candle, a.cueCandle},
+                {"The vacuum has locked on to an object: a quick select click", Cue::Holding, a.cueHolding},
+                {"You can throw at the boss now, press the left trigger: a fast pluck", Cue::CanThrow, a.cueCanThrow},
+                {"Your flashlight is on a ghost: an electric zap", Cue::GhostLit, a.cueGhostLit},
+                {"The vacuum has hooked a ghost, so pull away from it: a low zip", Cue::GhostHooked, a.cueGhostHooked},
+                {"A scene starts and you lose control of Luigi: an opening swish", Cue::SceneStart, a.cueSceneStart},
+                {"The scene ended and you have control: a closing swish", Cue::SceneEnd, a.cueSceneEnd},
+                {"Dialogue is over: a soft pluck", Cue::DialogueEnd, a.cueDialogueEnd},
             };
             for (const auto& c : kCues) {
                 // ImGui's own gamepad mapping activates the focused item with Y too: here Y is only the sample.
@@ -934,7 +940,7 @@ void accessibilityTab() {
                 }
             }
             ImGui::Separator();
-            ImGui::TextUnformatted("Every cue repeats faster as you get closer, and pans left and right with the object.");
+            ImGui::TextUnformatted("Every cue repeats faster as you get closer, and pans left and right with the object by its true angle. It plays higher when the object is ahead and lower when it is behind.");
             ImGui::TextUnformatted("Pitch gives the direction: normal when it is straight left or right, higher when it is up or up to a side, lower when it is down or down to a side.");
             ImGui::EndTabItem();
         }

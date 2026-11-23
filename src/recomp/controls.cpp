@@ -682,6 +682,11 @@ struct Motor {
     std::string error;    // SDL's reason for the last rejected request
 };
 std::array<Motor, PAD_MAX_CONTROLLERS> sMotor;
+// The accessibility layer's rumble on port 1 (accessRumble): while it plays it has the motors, and
+// the game's own on/off (its patterns while vacuuming) waits. Before, the game's stop cut a hook buzz
+// off at once, and a buzz was skipped whenever the game's motor was on.
+Clock::time_point sAccessUntil{};
+bool sAccessActive = false;
 
 const bool sRumbleLog = [] {
     const char* v = std::getenv("LM_RUMBLE_LOG");
@@ -702,6 +707,7 @@ void sendMotor(u32 port, u32 cmd, bool refresh) {
     const auto& st = sPorts[port];
     const bool on = cmd == PAD_MOTOR_RUMBLE;
     m.on = on;
+    if (port == 0 && sAccessActive && Clock::now() < sAccessUntil) return;  // the accessibility rumble has it
     SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
     if (!g) {
         if (sRumbleLog && !refresh)
@@ -742,6 +748,12 @@ void sendMotor(u32 port, u32 cmd, bool refresh) {
 // rejected request sooner).
 void refreshMotors() {
     const auto now = Clock::now();
+    // The accessibility rumble has ended: the game's motor state goes back to the pad.
+    if (sAccessActive && now >= sAccessUntil) {
+        sAccessActive = false;
+        sMotor[0].sent = {};
+        if (sMotor[0].on) sendMotor(0, PAD_MOTOR_RUMBLE, false);
+    }
     for (u32 port = 0; port < PAD_MAX_CONTROLLERS; port++) {
         const auto& m = sMotor[port];
         if (m.on && now - m.sent >= std::chrono::milliseconds(m.failed ? kRumbleRefreshMs / 4 : kRumbleRefreshMs))
@@ -1370,12 +1382,13 @@ void runVirtualScript() {
     for (const auto& step : sVirtualScript) {
         if (step.at != sReads) continue;
         const std::string& a = step.action;
-        if (a == "attach" && !sVirtualId) {
+        if ((a == "attach" || a == "attach=switch" || a == "attach=ps") && !sVirtualId) {
             SDL_VirtualJoystickDesc desc;
             SDL_INIT_INTERFACE(&desc);
             desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-            desc.vendor_id = 0x045E;
-            desc.product_id = 0x028E;  // Xbox 360 controller
+            const bool nintendo = a == "attach=switch", ps = a == "attach=ps";  // button name tests
+            desc.vendor_id = nintendo ? 0x057E : ps ? 0x054C : 0x045E;
+            desc.product_id = nintendo ? 0x2009 : ps ? 0x0CE6 : 0x028E;  // Switch Pro, DualSense, Xbox 360 controller
             desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
             desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
             desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
@@ -1387,7 +1400,7 @@ void runVirtualScript() {
             if (sVirtualJoy)
                 for (int t : {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER})
                     SDL_SetJoystickVirtualAxis(sVirtualJoy, t, SDL_JOYSTICK_AXIS_MIN);  // released
-            log("[controls] virtual pad attached (%u)", unsigned(sVirtualId));
+            log("[controls] virtual pad attached (%u), type %d", unsigned(sVirtualId), sVirtualId ? int(SDL_GetGamepadTypeForID(sVirtualId)) : -1);
         } else if (a == "detach" && sVirtualId) {
             if (sVirtualJoy) SDL_CloseJoystick(sVirtualJoy);
             SDL_DetachVirtualJoystick(sVirtualId);
@@ -1514,18 +1527,53 @@ void afterRead(PADStatus* status) {
     }
 }
 
-// A short buzz for the accessibility layer (a Boo hooked): straight to the gamepad on port 1,
-// with the player's rumble switch and strength. A game rumble already running is left alone.
-void accessPulse(u32 ms) {
+// The accessibility layer's rumble on port 1's gamepad, with the player's rumble switch: low and
+// high are the two motors (0..1, scaled by the strength setting, at least 0.8 of full so a weak
+// setting is still felt), held for ms. Called again before ms runs out, it simply goes on. The game's
+// own motor waits meanwhile and comes back after (refreshMotors). A GameCube controller has one
+// on/off motor: it is left to the game.
+void accessRumble(float low, float high, u32 ms) {
+    std::lock_guard lk(sMutex);
     const auto& st = sPorts[0];
-    if (sMotor[0].on) return;
     SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
-    if (!g) return;
+    if (!g || isGameCubePad(g)) return;
     const Profile& prof = padProfile(st.pad);
     if (!prof.rumble) return;
-    const u16 level = u16(std::clamp(std::max(prof.rumbleStrength, 0.6f), 0.0f, 1.0f) * 65535.0f);
-    const bool ok = SDL_RumbleGamepad(g, level, level, ms);
-    if (sRumbleLog) log("[rumble] accessibility pulse %u ms on '%s': %s", ms, st.pad.name.c_str(), ok ? "ok" : SDL_GetError());
+    const float scale = std::clamp(std::max(prof.rumbleStrength, 0.8f), 0.0f, 1.0f) * 65535.0f;
+    const u16 lo = u16(std::clamp(low, 0.0f, 1.0f) * scale), hi = u16(std::clamp(high, 0.0f, 1.0f) * scale);
+    const bool ok = SDL_RumbleGamepad(g, lo, hi, ms + 40);  // a little longer: the next call takes over without a gap
+    sAccessActive = true;
+    sAccessUntil = Clock::now() + std::chrono::milliseconds(ms);
+    static u64 sLogAt = 0;
+    if (sRumbleLog && SDL_GetTicks() - sLogAt > 250) {
+        sLogAt = SDL_GetTicks();
+        log("[rumble] accessibility low %u high %u for %u ms on '%s': %s", lo, hi, ms, st.pad.name.c_str(), ok ? "ok" : SDL_GetError());
+    }
+}
+
+void accessPulse(u32 ms) { accessRumble(1.0f, 1.0f, ms); }
+
+std::string faceButtonName(char gc) {
+    const int target = gc == 'A' ? tA : gc == 'B' ? tB : gc == 'X' ? tX : gc == 'Y' ? tY : -1;
+    const std::string plain(1, gc);
+    if (target < 0) return plain;
+    std::lock_guard lk(sMutex);
+    const auto& st = sPorts[0];
+    if (!st.pad.id) return plain;
+    const Profile& prof = padProfile(st.pad);
+    for (const Input& in : prof.bind[target])
+        if (in.kind == Input::Button) return buttonName(in.code, prof.type);
+    return plain;
+}
+
+int menuButton(bool b) {
+    std::lock_guard lk(sMutex);
+    const auto& st = sPorts[0];
+    if (!st.pad.id) return -1;
+    const Profile& prof = padProfile(st.pad);
+    for (const Input& in : prof.bind[b ? tB : tA])
+        if (in.kind == Input::Button) return in.code;
+    return -1;
 }
 
 void controlMotor(u32 chan, u32 cmd) {

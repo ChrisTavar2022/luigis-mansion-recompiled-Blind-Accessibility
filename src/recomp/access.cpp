@@ -18,6 +18,7 @@
 // the menus with a scripted controller.
 #include "recomp/access.h"
 #include "recomp/access_nav.h"
+#include "recomp/controls.h"
 
 #include "port/settings.h"
 #include "recomp/hle.h"
@@ -30,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -360,6 +362,16 @@ void sync() {
         else io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         if (on) say("Screen reader support on");
     }
+    // Menus confirm and close with the game's A and B as bound for the controller in hand: a
+    // Nintendo pad has A on the right, where ImGui's default is the bottom button.
+    if (sActive) ImGui::GetIO().ConfigNavSwapGamepadButtons = controls::menuButton(false) == SDL_GAMEPAD_BUTTON_EAST;
+}
+
+// The button that closes a menu: the one bound to the game's B, and the right face button too
+// unless that is the game's A (Nintendo pads).
+static bool menuCancel(SDL_GamepadButton button) {
+    const int a = controls::menuButton(false), b = controls::menuButton(true);
+    return button == b || (button == SDL_GAMEPAD_BUTTON_EAST && a != SDL_GAMEPAD_BUTTON_EAST);
 }
 
 void beforeNextItem(const std::string& text) {
@@ -367,8 +379,45 @@ void beforeNextItem(const std::string& text) {
     sItemPrefixAt = SDL_GetTicks();
 }
 
-void say(const std::string& text, bool interrupt) {
-    if (!sActive || text.empty()) return;
+// Spoken lines name the game's A, B, X and Y as the controller in hand calls the buttons bound to
+// them: "press A" is "press Cross" on a PlayStation pad, "with X" is "with B" on an Xbox pad by the
+// port's default layout. Only a letter used as a button changes: after press, hold, tap or with, or
+// before "button". "A key has appeared" stays.
+std::string padWords(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    const auto isWordChar = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '\''; };
+    const auto lower = [](std::string s) {
+        for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        return s;
+    };
+    for (size_t i = 0; i < text.size(); i++) {
+        const char ch = text[i];
+        const bool letter = ch == 'A' || ch == 'B' || ch == 'X' || ch == 'Y';
+        if (!letter || (i > 0 && isWordChar(text[i - 1])) || (i + 1 < text.size() && isWordChar(text[i + 1]))) {
+            out += ch;
+            continue;
+        }
+        // The word before it and the word after it.
+        size_t end = i;
+        while (end > 0 && text[end - 1] == ' ') end--;
+        size_t start = end;
+        while (start > 0 && isWordChar(text[start - 1])) start--;
+        const std::string before = lower(text.substr(start, end - start));
+        size_t next = i + 1;
+        while (next < text.size() && text[next] == ' ') next++;
+        size_t nextEnd = next;
+        while (nextEnd < text.size() && isWordChar(text[nextEnd])) nextEnd++;
+        const std::string after = lower(text.substr(next, nextEnd - next));
+        const bool button = before == "press" || before == "hold" || before == "tap" || before == "with" || after == "button" || after == "buttons";
+        out += button ? controls::faceButtonName(ch) : std::string(1, ch);
+    }
+    return out;
+}
+
+void say(const std::string& original, bool interrupt) {
+    if (!sActive || original.empty()) return;
+    const std::string text = padWords(original);
     {
         std::lock_guard lk(sLastM);
         sLastSaid = text;
@@ -446,7 +495,7 @@ bool handleEvent(const SDL_Event& ev, bool goToAllowed) {
     }
     if (ev.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return false;
     const auto button = SDL_GamepadButton(ev.gbutton.button);
-    if (button == SDL_GAMEPAD_BUTTON_EAST && nav::menuOpen() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+    if (menuCancel(button) && nav::menuOpen() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
         nav::toggleMenu();
         return false;
     }

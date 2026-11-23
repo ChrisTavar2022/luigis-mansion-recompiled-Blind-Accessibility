@@ -47,7 +47,8 @@ std::uint32_t runCount();
 // While Luigi is free: says the next of health, total money and location. False anywhere else.
 bool sayStatus();
 void luigiDown(std::uint32_t actor);  // his health was just set to 0
-void ghostCaught(std::uint32_t type);  // Luigi's capture message: the type caught
+void ghostCaught(std::uint32_t type);  // a ghost of this type was caught: said with its name
+void booCaught(int caught);           // a Boo was caught: caught is the count now, of 50
 std::string ghostWord(std::uint32_t type);
 int ghostsInRoom();  // ghosts still to catch in Luigi's room, -1 before it is counted
 void requestHintRepeat();  // the left shoulder button: the room's hints that fit now, again  // what the capture speech calls this type
@@ -87,15 +88,16 @@ void aimThrow(std::uint32_t strategy);  // an object is leaving the nozzle: its 
 bool hitCancelled(std::uint32_t hit);
 // A health change from fn_800B9680, called by callerLr: true when the settings cancel it.
 bool damageCancelled(std::uint32_t lr, std::uint32_t callerLr);
-void keyCollected(std::uint32_t room);  // a key just taken in this room: says what it opens
+void keyCollected(std::uint32_t room, std::uint32_t key);  // a key (its number, actor +0x88) just taken in this room: says what it opens
 std::string bossStatus();  // "Chauncey, health 80" during a boss fight, else empty
 void noteBooManager(std::uint32_t manager);  // the game's Boo manager, each time it updates
 bool candlesUnlit();  // candles in Luigi's room wait for fire
+bool hasElementMedal(std::uint32_t element);  // 2 fire, 3 water, 4 ice: Luigi has its medal
 bool roomCleared(std::uint32_t nameIndex);  // the room by name index is lit (not in the blackout)
 bool hasMedal(std::uint32_t element);  // 2 fire, 3 water, 4 ice
 std::string roomWord(std::uint32_t nameIndex);  // a room's name by its name index; empty for a hallway
 // A message to a ghost's AI: 2 the flashlight touches it, 9 the vacuum has hooked it.
-void ghostMessage(std::uint32_t msg);
+void ghostMessage(std::uint32_t msg, std::uint32_t actor);  // actor: the ghost told, 0 unknown
 // The game looked up a ghost type's stun length: a stun is starting. Guest thread: only notes it.
 void noteLightBind(std::uint32_t type);
 // Spilled coins and bills, from their update hooks: the grain, where it is, and the room word the

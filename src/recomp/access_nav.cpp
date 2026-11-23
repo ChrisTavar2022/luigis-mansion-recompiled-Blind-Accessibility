@@ -19,6 +19,7 @@
 // Test aids: LM_ACCESS_WORLD_LOG=1 logs routes and progress, LM_ACCESS_NAV_AUDIT=1 plots between the
 // doors of every room of the map and logs what it could not reach.
 #include "recomp/access_nav.h"
+#include "recomp/controls.h"
 
 #include "port/settings.h"
 #include "recomp/access.h"
@@ -83,10 +84,15 @@ constexpr u32 kHashName = 0x6175C6, kHashAccessName = 0xB64611, kHashCodeName = 
 constexpr float kCheeseSize = 50.0f;
 constexpr const char* kMelodyName = "Melody Pianissima";  // under Bosses, but A starts her quiz as with a person
 constexpr u32 kNoRow = ~0u;  // a listed spot that is not in the furniture table
-constexpr u32 kStorageRoom = 14, kMasterBedroom = 33, kLaundryRoom = 5;  // name indices
+constexpr u32 kStorageRoom = 14, kMasterBedroom = 33, kLaundryRoom = 5, kNanasRoom = 46;  // name indices
 constexpr float kAimMidMax = 100.0f;
 constexpr float kAimOverhead = 550.0f;  // a floor's height
 constexpr float kAimOverheadStand = 350.0f;
+// The Go to menu's left stick: how far it is pushed to move a line, and the repeat while held (s).
+constexpr float kMenuStickPush = 0.5f;
+constexpr double kMenuStickDelay = 0.4, kMenuStickRepeat = 0.15;
+constexpr float kStarPathX = 4703.0f, kStarPathZ = -3255.0f;  // the head of the path of light (observer dm_star)
+constexpr float kSourceMerge = 300.0f;  // element sources this close together are one Go to entry
 constexpr float kAimMinStand = 110.0f;  // from 13 away (the Kitchen sink) the push to turn him did not turn him  // a piece is aimed at its middle, at most this far above its row
 constexpr u32 kHashMove = 0x16F7E9F, kHashSheet = 0x6E1C60, kMoveButton = 33, kMoveCloth = 37, kMovePlant = 34;  // furnitureinfo fields; 37 sways in the vacuum
 constexpr float kStorageWall = 2850.0f;  // x of its moving wall; the far end lies below this
@@ -179,6 +185,9 @@ constexpr struct {
     {24, "moku", "vacuum it to rock it"},
     {25, "heri", "vacuum it to spin it"},
     {52, "o_sika", "vacuum it to shake it"},
+    {46, "o_tuku1", "knock it over to spill the yarn, then vacuum a ball and throw it at Nana"},
+    {13, "cam", "press A at it to start the film"},
+    {45, "bath45", "vacuum the curtain back to find Miss Petunia"},
 };
 
 const char* modelWhy(u32 room, const std::string& model) {
@@ -199,6 +208,7 @@ constexpr struct {
     {5, "sen5", Aim::Vacuum},     // the Laundry Room's washing machine: Mario's hat
     {25, "heri", Aim::Vacuum},    // the Twins' helicopter mobile, on the ceiling
     {52, "o_sika", Aim::Vacuum},  // the Safari Room's deer heads, high on the wall
+    {45, "bath45", Aim::Vacuum},  // Miss Petunia's bathtub curtain
 };
 
 Aim modelAim(u32 room, const std::string& model) {
@@ -244,6 +254,14 @@ struct Plaque {
     float x, z;
 };
 
+// Where an element spirit comes from (jmp/generatorinfo elfire, elwater, elice): a candle, a sink, coals
+// and such. Vacuuming the source draws the spirit out; until then there is no spirit to find.
+struct Source {
+    float x, y, z;
+    u32 room;     // name index
+    Aim element;  // Fire, Water or Ice
+};
+
 struct NavMap {
     int map = -1;
     float originX = 0, originZ = 0;
@@ -253,6 +271,7 @@ struct NavMap {
     std::vector<u8> blocked;    // w * h * kLayers
     std::vector<Furniture> furniture;
     std::vector<Plaque> plaques;
+    std::vector<Source> sources;
     bool inside(int x, int z) const { return x >= 0 && z >= 0 && x < w && z < h; }
     int cellX(float x) const { return int(std::floor((x - originX) / kCell)); }
     int cellZ(float z) const { return int(std::floor((z - originZ) / kCell)); }
@@ -295,6 +314,52 @@ std::vector<std::array<std::string, 2>> stringColumns(const std::vector<u8>& t, 
     if (a < 0 || b < 0) return out;
     const auto cell = [](const u8* p) { return std::string(reinterpret_cast<const char*>(p), strnlen(reinterpret_cast<const char*>(p), 32)); };
     for (u32 r = 0; r < rows; r++) out.push_back({cell(&t[data + r * size + a]), cell(&t[data + r * size + b])});
+    return out;
+}
+
+// The element spirits' sources. Close ones of one element in one room are one entry (the Pipe Room has 16
+// water generators side by side): their middle.
+std::vector<Source> readSources(const std::string& path) {
+    std::vector<Source> out;
+    const std::vector<u8> t = unused2::readDiscItem(path.c_str(), "jmp/generatorinfo");
+    if (t.size() < 0x10) return out;
+    const u32 rows = be32(&t[0]), fields = be32(&t[4]), data = be32(&t[8]), size = be32(&t[12]);
+    if (0x10 + size_t(fields) * 12 > t.size() || data + size_t(rows) * size > t.size()) return out;
+    const auto field = [&](u32 hash) -> int {
+        for (u32 i = 0; i < fields; i++)
+            if (be32(&t[0x10 + i * 12]) == hash) return int(be16(&t[0x10 + i * 12 + 8]));
+        return -1;
+    };
+    constexpr u32 kHashType = 0x79793B;
+    const int type = field(kHashType), x = field(0x17BEFD9), y = field(0x17BEFDA), z = field(0x17BEFDB), room = field(0xC9952D);
+    if (type < 0 || x < 0 || y < 0 || z < 0 || room < 0) return out;
+    struct Sum {
+        float x = 0, y = 0, z = 0;
+        int n = 0;
+        u32 room;
+        Aim element;
+    };
+    std::vector<Sum> groups;
+    for (u32 r = 0; r < rows; r++) {
+        const u8* row = &t[data + r * size];
+        const std::string kind(reinterpret_cast<const char*>(row + type), strnlen(reinterpret_cast<const char*>(row + type), 32));
+        const Aim element = kind == "elfire" ? Aim::Fire : kind == "elwater" ? Aim::Water : kind == "elice" ? Aim::Ice : Aim::None;
+        if (element == Aim::None) continue;
+        const float px = beFloat(row + x), py = beFloat(row + y), pz = beFloat(row + z);
+        const u32 nameIndex = be32(row + room);
+        Sum* into = nullptr;
+        for (Sum& g : groups)
+            if (g.room == nameIndex && g.element == element && std::hypot(g.x / g.n - px, g.z / g.n - pz) < kSourceMerge) into = &g;
+        if (!into) {
+            groups.push_back({0, 0, 0, 0, nameIndex, element});
+            into = &groups.back();
+        }
+        into->x += px;
+        into->y += py;
+        into->z += pz;
+        into->n++;
+    }
+    for (const Sum& g : groups) out.push_back({g.x / g.n, g.y / g.n, g.z / g.n, g.room, g.element});
     return out;
 }
 
@@ -365,7 +430,10 @@ std::vector<Furniture> readFurniture(const std::string& path) {
         const bool curtain = name == "(null)" && bits(kHashMove, row) == kMoveCloth && beFloat(row + z) <= -1310.0f && beFloat(row + z) >= -1350.0f &&
                              path.find("map2") != std::string::npos;
         const bool washer = be32(row + room) == kLaundryRoom && name.rfind("sen5", 0) == 0;  // modelWord would say Sink
-        const char* word = washer ? "Washing machine" : name != "(null)" ? modelWord(name)
+        // Nana's yarn balls (types 170 to 172) sit in a basket on this table beside her chair: what the
+        // fight starts from (the user: it was only "Desk").
+        const bool yarn = be32(row + room) == kNanasRoom && name.rfind("o_tuku1", 0) == 0;
+        const char* word = washer ? "Washing machine" : yarn ? "Yarn basket" : name != "(null)" ? modelWord(name)
                            : curtain ? "Window curtain"
                            : mouseHole ? "Mouse hole"
                            : button ? (bits(kHashSheet, row) != 0 ? "Wall button behind the Danger poster" : "Wall button")
@@ -542,6 +610,11 @@ std::shared_ptr<const NavMap> buildNav(int map) {
         for (const Furniture& f : m.furniture)
             if (f.room == u32(std::atoi(v))) std::printf("[nav] room %u row %u: %s at %.0f,%.0f,%.0f\n", f.room, f.row, f.word, f.x, f.y, f.z);
     m.plaques = readPlaques(path);
+    m.sources = readSources(path);
+    if (logOn())
+        for (const Source& src : m.sources)
+            std::printf("[nav] element source %d in room %u at %.0f,%.0f,%.0f, medal %d\n", int(src.element), src.room, src.x, src.y, src.z,
+                        int(access::hasElementMedal(src.element == Aim::Fire ? 2 : src.element == Aim::Water ? 3 : 4)));
     if (logOn()) std::printf("[nav] map %d layout: %d by %d cells, %zu floors, %zu walls, %zu furniture\n", map, m.w, m.h, floors.size(), walls.size(), m.furniture.size());
     return nav;
 }
@@ -793,8 +866,11 @@ struct Walk {
     Object chest{};            // the chest itself, while target is the spot beside it
     int faceReads = 0, waitReads = 0;  // turning to face it, then waiting for its scene after A
     int lootBefore = -1;  // what lay around the chest before the first A; more later means it opened
+    bool beyond = false;   // Mario's star, out on the path of light the map's layout does not have
+    bool starLeg = false;  // the route is to the head of the path; then straight on
 } sWalk;
 AimLock sAim;  // the target the last walk locked on (lockOn)
+u32 sBooRow = ~0u;  // the row a Boo hides in now (setBooRow)
 
 bool sOpen = false, sFocus = false;
 
@@ -843,7 +919,8 @@ std::string targetName(const Object& o) { return o.name.empty() ? singleName(o.c
 // A boss has a name of its own: no "the".
 // A boss, and a person other than the professor, have names of their own: no "the".
 std::string withThe(const Object& o) {
-    const bool named = o.category == Category::Bosses || (o.category == Category::People && !o.name.empty() && o.name != "Professor");
+    const bool named = o.category == Category::Bosses || (o.category == Category::People && !o.name.empty() && o.name != "Professor") ||
+                       targetName(o).rfind("Mario's", 0) == 0;  // "Mario's star", not "the Mario's star"
     return named ? targetName(o) : "the " + targetName(o);
 }
 
@@ -923,7 +1000,10 @@ std::vector<Object> furnitureObjects() {
         // Advice only while it applies: Lydia's curtain note goes once her room is lit.
         const bool stale = p.room == kMasterBedroom && access::roomCleared(kMasterBedroom);
         if (p.why && !stale) note = note.empty() ? p.why : std::string(p.why) + ", " + note;
+        const bool boo = p.row == sBooRow;
+        if (boo) note = note.empty() ? "a Boo is hiding here" : "a Boo is hiding here, " + note;
         out.push_back({Category::Furniture, p.x, p.y, p.z, 0, reach, p.label, false, note, p.row});
+        if (boo) out.back().arrive = "A Boo is hiding in it. Press A at it, or shake it with the vacuum, and vacuum the Boo as soon as it comes out.";
         if (waterMe(p)) out.back().arrive = "Spray water at it with the left trigger until treasure drops: the nozzle turns to it.";
         out.back().aim = p.aim;
         out.back().aimY = p.y + std::min(p.tall * 0.5f, kAimMidMax);
@@ -935,6 +1015,35 @@ std::vector<Object> furnitureObjects() {
             out.back().reach = std::max(reach, std::min((p.y - sLuigi[1]) * 0.6f, kAimOverheadStand));
         }
         if (p.hidden && !sSearched.count(&p)) out.push_back({Category::Hidden, p.x, p.y, p.z, 0, reach, std::string(p.hidden) + " in the " + lowerFirst(p.label), false, note, p.row});
+        if (boo) {
+            out.push_back({Category::Hidden, p.x, p.y, p.z, 0, reach, "Boo in the " + lowerFirst(p.label), false, "", p.row});
+            out.back().arrive = "Press A at it, or shake it with the vacuum, and vacuum the Boo as soon as it comes out.";
+        }
+    }
+    // Element spirit sources in this room, unless a piece of furniture already listed for its element
+    // stands there (the Kitchen sink and the like). They hang up to about 320 above the floor: the walk is
+    // on the floor below, and Lock on aims the vacuum up at them. Without its medal a spirit is no use
+    // yet: the source is listed all the same, saying which medal and where.
+    for (const Source& src : nav->sources) {
+        if (src.room != sRoomNameIndex || src.y < sLuigi[1] - kLevelGap || src.y - sLuigi[1] > kAimOverhead) continue;
+        const u32 element = src.element == Aim::Fire ? 2 : src.element == Aim::Water ? 3 : 4;
+        const bool medal = access::hasElementMedal(element);
+        bool listed = false;
+        for (const Object& o : out)
+            if (o.aim == Aim::Vacuum && o.category == Category::Furniture && std::hypot(o.x - src.x, o.z - src.z) < kSourceMerge) listed = true;
+        if (listed) continue;
+        const char* word = src.element == Aim::Fire ? "Fire" : src.element == Aim::Water ? "Water" : "Ice";
+        const char* need = src.element == Aim::Fire    ? "needs the fire medal, from the Mirror Room's chest"
+                           : src.element == Aim::Water ? "needs the water medal, from the Kitchen's chest"
+                                                       : "needs the ice medal, from the Tea Room's chest";
+        // Up high (the hallway's is 320 above the floor): stood back as overhead furniture is, so the
+        // nozzle tilts up about 60 degrees rather than straight up.
+        const float stand = std::max(kAimMinStand, std::min((src.y - sLuigi[1]) * 0.6f, kAimOverheadStand));
+        out.push_back({Category::Elements, src.x, sLuigi[1], src.z, 0, stand, std::string(word) + " spirit source", false, medal ? "" : need});
+        out.back().aim = Aim::Vacuum;
+        out.back().aimY = src.y;
+        out.back().arrive = std::string("Vacuum it with the right trigger to draw out the ") + (src.element == Aim::Fire ? "fire" : src.element == Aim::Water ? "water" : "ice") +
+                            " spirit, then vacuum the spirit for its element.";
     }
     for (const Plaque& p : nav->plaques) {
         if (p.x < sRoom[0] - kRoomMargin || p.z < sRoom[1] - kRoomMargin || p.x > sRoom[2] + kRoomMargin || p.z > sRoom[3] + kRoomMargin) continue;
@@ -1075,6 +1184,26 @@ void startPlan() {
     r.to[0] = sWalk.target.x;
     r.to[1] = sWalk.target.y;
     r.to[2] = sWalk.target.z;
+    // Mario's star waits about 2400 past the Observatory's wall, out on the path of light the moon makes,
+    // which the map's layout does not have: route to the room's edge nearest it, then straight on.
+    sWalk.beyond = false;
+    if (sWalk.target.category == Category::Treasure && sWalk.target.name == "Mario's star") {
+        sWalk.beyond = true;  // no route found: straight on (drive)
+        // The route goes to the head of the path of light, on the balcony (the observer dm_star there
+        // starts the star's scene), unless Luigi is already at or past it.
+        if (std::hypot(sLuigi[0] - kStarPathX, sLuigi[2] - kStarPathZ) > kWaypointReach * 2.0f && sLuigi[0] < kStarPathX) {
+            r.to[0] = kStarPathX;
+            r.to[1] = sLuigi[1];
+            r.to[2] = kStarPathZ;
+            sWalk.starLeg = true;
+        } else {
+            sWalk.starLeg = false;
+            sWalk.route.clear();
+            sWalk.next = 0;
+            sWalk.partial = false;
+            return;
+        }
+    }
     r.allowed = sWalk.side >= 0 ? kChestPlanAllowed : sWalk.target.reach > 0.0f ? sWalk.target.reach + kPlanMargin : kItemAllowed;
     // Routes stay in the room: a doorway is open in the collision, and must not lead Luigi out. The
     // room table's box stops short of the walls, so the margin lets him step into a doorway.
@@ -1249,6 +1378,11 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
         if (!sWalk.job->done) return true;
         const std::shared_ptr<Job> job = std::move(sWalk.job);
         sWalk.job = nullptr;
+        if (!job->found && sWalk.beyond) {  // the balcony and the path of light are not in the layout: straight on
+            job->found = true;
+            job->route.clear();
+            job->partial = false;
+        }
         if (!job->found) {
             if (sWalk.side >= 0) {  // that side is against a wall or out of reach: the next
                 nextChestSide();
@@ -1358,7 +1492,7 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
     }
     // At a door or chest: close enough, or at the end of the route, the closest reachable spot.
     if (sWalk.next < sWalk.route.size() && std::hypot(sWalk.route[sWalk.next].x - luigi.x, sWalk.route[sWalk.next].z - luigi.z) < kWaypointReach) sWalk.next++;
-    if (sWalk.partial && !sWalk.target.open && sWalk.next >= sWalk.route.size()) {
+    if (sWalk.partial && !sWalk.target.open && !sWalk.beyond && sWalk.next >= sWalk.route.size()) {
         finish("As close as I can get to " + withThe(sWalk.target) + (sWalk.target.arrive.empty() ? "" : ". " + sWalk.target.arrive));
         return false;
     }
@@ -1660,6 +1794,11 @@ void pressedA(float x, float z, float facingX, float facingZ, bool roomDark) {
     if (best->room == kStorageRoom && std::strcmp(best->word, "Wall button") == 0) sStorageOpen = true;
 }
 
+void setBooRow(u32 row) {
+    std::lock_guard lk(sM);
+    sBooRow = row;
+}
+
 void noteVisited(u32 id) {
     std::lock_guard lk(sM);
     sVisitedIds.insert(id);
@@ -1731,13 +1870,36 @@ void drawMenu() {
             ImGui::TextUnformatted(categoryName(category));
             ImGui::Separator();
             if (sFocus) ImGui::SetKeyboardFocusHere();
+            // Up and down on the left stick move through the list as the D-pad does: ImGui only
+            // scrolls with it. First push at once, then repeats while held.
+            static int sStickDir = 0, sFocused = 0;
+            static double sStickNext = 0.0;
+            const float up = ImGui::GetKeyData(ImGuiKey_GamepadLStickUp)->AnalogValue, down = ImGui::GetKeyData(ImGuiKey_GamepadLStickDown)->AnalogValue;
+            const float side = std::max(ImGui::GetKeyData(ImGuiKey_GamepadLStickLeft)->AnalogValue, ImGui::GetKeyData(ImGuiKey_GamepadLStickRight)->AnalogValue);
+            const int dir = std::max(up, down) > kMenuStickPush && std::max(up, down) > side ? (up > down ? -1 : 1) : 0;
+            const double now = ImGui::GetTime();
+            int move = 0;
+            if (dir != sStickDir) {
+                sStickDir = dir;
+                move = dir;
+                sStickNext = now + kMenuStickDelay;
+            } else if (dir != 0 && now >= sStickNext) {
+                move = dir;
+                sStickNext = now + kMenuStickRepeat;
+            }
+            int count = 0;
+            for (const Object& o : objects) count += o.category == category;
+            const int moveTo = move != 0 && !sFocus && sFocused > 0 ? std::clamp(sFocused + move, 1, count) : 0;
             sFocus = false;
             int n = 0;
             for (const Object& o : objects) {
                 if (o.category != category) continue;
                 n++;
                 const std::string label = targetName(o) + ", " + describe(o) + (o.note.empty() ? "" : ", " + o.note) + "##" + std::to_string(n);
-                if (ImGui::Selectable(label.c_str())) {
+                if (n == moveTo && moveTo != sFocused) ImGui::SetKeyboardFocusHere();
+                const bool picked = ImGui::Selectable(label.c_str());
+                if (ImGui::IsItemFocused()) sFocused = n;
+                if (picked) {
                     std::lock_guard lk(sM);
                     startWalk(o);
                     sOpen = false;
