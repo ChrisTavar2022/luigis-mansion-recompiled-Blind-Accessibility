@@ -16,6 +16,7 @@
 #include "recomp/menu.h"
 #include "recomp/controls.h"
 #include "recomp/dsu.h"
+#include "recomp/haptics.h"
 #include "recomp/ui_scale.h"
 
 #include "port/settings.h"
@@ -697,6 +698,12 @@ bool isGameCubePad(SDL_Gamepad* g) {
     return SDL_GetGamepadVendor(g) == 0x057E && SDL_GetGamepadProduct(g) == 0x0337;
 }
 
+// Port 1's DualSense plays through its actuators (haptics.h) while its sound device is open: no SDL
+// rumble is sent to it then, since a rumble report turns its audio haptics off.
+bool audioHaptics(u32 port, SDL_Gamepad* g) {
+    return port == 0 && g && SDL_GetGamepadType(g) == SDL_GAMEPAD_TYPE_PS5 && haptics::available();
+}
+
 const char* motorName(u32 cmd) {
     return cmd == PAD_MOTOR_RUMBLE ? "rumble" : cmd == PAD_MOTOR_STOP_HARD ? "stop hard" : cmd == PAD_MOTOR_STOP ? "stop" : "?";
 }
@@ -723,6 +730,15 @@ void sendMotor(u32 port, u32 cmd, bool refresh) {
         return;
     }
     const u16 level = on && prof.rumble ? u16(std::clamp(prof.rumbleStrength, 0.0f, 1.0f) * 65535.0f + 0.5f) : 0;
+    if (audioHaptics(port, g)) {  // the game's rumble as haptics: a deep, even rumble
+        if (m.sdl) SDL_RumbleGamepad(g, 0, 0, 0);
+        m.sdl = false;
+        m.sent = Clock::now();
+        if (level) haptics::rumble(float(level) / 65535.0f, float(level) / 65535.0f * 0.5f, kRumbleMs);
+        else haptics::stop();
+        if (sRumbleLog && !refresh) log("[rumble] port %u %s: as DualSense haptics", port + 1, motorName(cmd));
+        return;
+    }
     if (!refresh && !level && !m.sdl) return;  // nothing to stop
     const bool ok = SDL_RumbleGamepad(g, level, level, level ? kRumbleMs : 0);
     m.sdl = level != 0;
@@ -1510,6 +1526,7 @@ void beforeRead() {
         if (st.pushedGen != sGeneration || st.pushedPad != st.pad.id || st.pushedKeyboard != st.keyboard) push(port);
     }
     refreshMotors();
+    haptics::poll();
 }
 
 void afterRead(PADStatus* status) {
@@ -1532,13 +1549,20 @@ void afterRead(PADStatus* status) {
 // setting is still felt), held for ms. Called again before ms runs out, it simply goes on. The game's
 // own motor waits meanwhile and comes back after (refreshMotors). A GameCube controller has one
 // on/off motor: it is left to the game.
-void accessRumble(float low, float high, u32 ms) {
+std::string accessRumble(float low, float high, u32 ms) {
     std::lock_guard lk(sMutex);
     const auto& st = sPorts[0];
     SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
-    if (!g || isGameCubePad(g)) return;
+    if (!g) return "no gamepad on port 1";
+    if (isGameCubePad(g)) return "GameCube controller, left to the game";
     const Profile& prof = padProfile(st.pad);
-    if (!prof.rumble) return;
+    if (!prof.rumble) return "rumble is off for '" + st.pad.name + "'";
+    if (audioHaptics(0, g)) {
+        haptics::rumble(low, high, ms);
+        sAccessActive = true;
+        sAccessUntil = Clock::now() + std::chrono::milliseconds(ms);
+        return "ok as DualSense haptics on '" + st.pad.name + "'";
+    }
     const float scale = std::clamp(std::max(prof.rumbleStrength, 0.8f), 0.0f, 1.0f) * 65535.0f;
     const u16 lo = u16(std::clamp(low, 0.0f, 1.0f) * scale), hi = u16(std::clamp(high, 0.0f, 1.0f) * scale);
     const bool ok = SDL_RumbleGamepad(g, lo, hi, ms + 40);  // a little longer: the next call takes over without a gap
@@ -1549,9 +1573,78 @@ void accessRumble(float low, float high, u32 ms) {
         sLogAt = SDL_GetTicks();
         log("[rumble] accessibility low %u high %u for %u ms on '%s': %s", lo, hi, ms, st.pad.name.c_str(), ok ? "ok" : SDL_GetError());
     }
+    return ok ? std::string("ok on '") + st.pad.name + "'" : std::string("failed on '") + st.pad.name + "': " + SDL_GetError();
 }
 
-void accessPulse(u32 ms) { accessRumble(1.0f, 1.0f, ms); }
+std::string accessPulse(u32 ms) { return accessRumble(1.0f, 1.0f, ms); }
+
+bool accessHaptics() {
+    std::lock_guard lk(sMutex);
+    const auto& st = sPorts[0];
+    SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
+    return g && padProfile(st.pad).rumble && audioHaptics(0, g);
+}
+
+void accessFeel(int texture, float level, u32 ms, float pan, float low, float high) {
+    if (accessHaptics()) {
+        haptics::texture(haptics::Texture(texture), level, ms, pan);
+        std::lock_guard lk(sMutex);
+        sAccessActive = true;
+        sAccessUntil = Clock::now() + std::chrono::milliseconds(ms);
+        return;
+    }
+    accessRumble(low, high, ms);
+}
+
+void accessPull(float lined, float pan, u32 ms) {
+    if (!accessHaptics()) return;
+    haptics::pull(lined, pan, ms);
+    std::lock_guard lk(sMutex);
+    sAccessActive = true;  // the game's own rumble waits, as for every other guide feel
+    sAccessUntil = Clock::now() + std::chrono::milliseconds(ms);
+}
+
+void accessEffect(int effect, float gain, float pan, float low, float high, u32 ms) {
+    if (accessHaptics()) {
+        haptics::play(haptics::Effect(effect), gain, pan);
+        return;
+    }
+    if (ms) accessRumble(low, high, ms);
+}
+
+bool hapticPad() {
+    std::lock_guard lk(sMutex);
+    const auto& st = sPorts[0];
+    SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
+    if (!g) return false;
+    // DualSense (and DualSense Edge) report as PS5; the Switch Pro Controller as Switch Pro. The Switch 2
+    // Pro Controller (Nintendo, product 0x2069, SDL's Switch 2 driver) is also matched by its ids, in
+    // case SDL gives it another type.
+    constexpr u16 kNintendo = 0x057E, kSwitch2Pro = 0x2069;
+    const SDL_GamepadType t = SDL_GetGamepadType(g);
+    return t == SDL_GAMEPAD_TYPE_PS5 || t == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
+           (SDL_GetGamepadVendor(g) == kNintendo && SDL_GetGamepadProduct(g) == kSwitch2Pro);
+}
+
+namespace {
+bool readStick(int which, float& x, float& y) {
+    std::lock_guard lk(sMutex);
+    const auto& st = sPorts[0];
+    SDL_Gamepad* g = st.pad.id ? SDL_GetGamepadFromID(st.pad.id) : nullptr;
+    if (!g) return false;
+    x = float(SDL_GetGamepadAxis(g, which ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX)) / 32767.0f;
+    y = -float(SDL_GetGamepadAxis(g, which ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_LEFTY)) / 32767.0f;
+    const Profile& prof = padProfile(st.pad);
+    if (prof.invertX[which]) x = -x;
+    if (prof.invertY[which]) y = -y;
+    x = std::clamp(x, -1.0f, 1.0f);
+    y = std::clamp(y, -1.0f, 1.0f);
+    return true;
+}
+}  // namespace
+
+bool rightStick(float& x, float& y) { return readStick(1, x, y); }
+bool leftStick(float& x, float& y) { return readStick(0, x, y); }
 
 std::string faceButtonName(char gc) {
     const int target = gc == 'A' ? tA : gc == 'B' ? tB : gc == 'X' ? tX : gc == 'Y' ? tY : -1;

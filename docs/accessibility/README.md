@@ -33,7 +33,8 @@ Specific to this project:
 - The first-run disc setup must work without sight, because it comes before everything else.
 - Speech never runs on a guest thread. A guest thread that stays in a host call stalls the game (docs/RECOMPILER.md), so guest code only queues text and a separate thread speaks it.
 - Hooks follow the port's rules: `tools/recomp/hooks.txt` plus `HLE(name)`, US first, with PAL added through `VA()`/`VOFF()` or gated by `port::usCodeFeature()`.
-- Non-Windows builds compile without Tolk and the speech layer does nothing there until a Linux backend exists.
+- Speech goes through Prism (`extern/prism`, loaded at run time; Tolk in `extern/tolk` is the fallback). The accessibility fork is Windows only (the user, 2026-12-01: no Linux or Mac version is planned); non-Windows builds compile without speech.
+- Spoken menus read focused items and tooltips, not plain text: anything the player must know in a menu goes in a widget's label or tooltip.
 - Test with a scratch APPDATA and `LM_CARD_DIR`, `LM_OFFSCREEN=1`, and an announcement log so runs can be checked without listening. The user's NVDA testing has the final word.
 - Every automated run sets `LM_ACCESS=1` (runs silently) or `LM_ACCESS=0` (off), because on Auto a test would speak over the user's NVDA. Use `LM_ACCESS_LOG=<file>` to read announcements and `LM_VIRTUAL_PAD` for a scripted controller.
 
@@ -66,6 +67,12 @@ The options menu opens on an Accessibility tab with the mod's settings and an au
 Luigi then walks there by himself. The route comes from a layout of the whole map, built once from its collision, `col.mp` on the disc, when the map starts: every floor over every spot, stairs included. It stays inside the room. Searches run on their own threads, so the game never waits for one. The walk replaces the stick input, so moving the stick takes control back. Doors, chests and Toads get an A press on arrival; furniture gets "At the chair" and no press. Chests and Toads are routed round. A chest walk tries each side of the chest in turn, its front first, facing it and pressing A, until a scene starts. Changing category says its name and position, such as "Doors, 1 of 3", with the first item. If something blocks him he marks that spot and plots again, up to six times. If nothing gets him close enough he goes to the closest spot and says so.
 
 Furniture comes from the map's table `jmp/furnitureinfo`, read with the layout. `kModelWords` turns its model names into words, and anything not listed says "Furniture". A press of A in play says the piece Luigi faces. Furniture has no beacons, by the user's choice.
+
+## Vibration guide and stairs
+
+On a DualSense, Switch Pro or Switch 2 Pro controller, the controller says by vibration what Luigi is beside (`feelFrame` in `access_world.cpp`, from `nav::feel` and the door records): nothing in the open, steady and full against a wall, with a short break each time he moves on along it, pulses at a doorway, a double pulse at a locked door, and a fast tingle beside furniture, a chest, a Toad or a person. The hook and pull vibration go first. While the vacuum runs none of this plays: instead the coin, treasure or object it could pull in is felt, faint far off, strong as it comes in, nothing when the nozzle points away (`vacuumFeel`). Stepping onto stairs says which way is up and which down, by the left stick ("Stairs. Up north, down south."), on any controller. The vibration settings are in Accessibility > Vibration, the stairs line in General.
+
+The pull guide on a DualSense (2026-12-04, the user: the better the angle, the stronger): `haptics::pull(lined, pan)`, lined 0 pulling straight at the ghost to 1 straight away; strength 0.06 + 0.94 x lined cubed, pitch 50 to 160 Hz, a slow rough throb far off that smooths to a solid hum within about 10 degrees, a double click (`Effect::Lock`) on lining up within about 12 degrees (again only after drifting past 18), and a lean of up to half toward the side to turn the stick. The Vibration tab ends with the Vibration key: each feel described, A plays it on the controller (`###vibkeyN` buttons; the pull sample sweeps from off to lined up). Scenario `vibkey`.
 
 ## Object sounds and auto interact
 

@@ -46,6 +46,13 @@ bool gamePaused();  // the game's pause screen is running
 std::uint32_t runCount();
 // While Luigi is free: says the next of health, total money and location. False anywhere else.
 bool sayStatus();
+bool inPlay();
+int saidCount();  // lines spoken so far (test aids)  // Luigi is in the mansion's play: no menu, scene or conversation
+// The white cane: hold the left shoulder button, the game pauses, the right stick feels round the room.
+bool caneActive();
+void caneFrame(bool allowed);  // each host frame; allowed: no F1 menu open
+bool caneRelease();            // the left shoulder let go: true when it ended the cane (no hint repeat)
+bool leftShoulderHeld(std::uint64_t& sinceMs);  // alone (no right shoulder), and since when (SDL ticks)
 void luigiDown(std::uint32_t actor);  // his health was just set to 0
 void ghostCaught(std::uint32_t type);  // a ghost of this type was caught: said with its name
 void booCaught(int caught);           // a Boo was caught: caught is the count now, of 50
@@ -64,6 +71,8 @@ struct DoorLock {
     bool locked = false, held = false;
 };
 DoorLock doorLock(std::uint32_t door);
+// The game has refused this door record (its "locked" message) since Luigi entered this map.
+bool doorRefused(std::uint32_t record);
 // Luigi has been in the room with this name index: the Game Boy Horror map's own record
 // (0x803CDF50 + name index * 2, bit 0), saved with the game.
 bool roomVisited(std::uint32_t nameIndex);
@@ -84,8 +93,20 @@ void noticeTick();        // once per frame: plays the next one waiting
 void worldFrame(std::uint16_t& button, std::int8_t& stickX, std::int8_t& stickY, std::int8_t& substickX, std::int8_t& substickY, std::uint8_t& triggerLeft, std::uint8_t& triggerRight);
 void noteStrategy(std::uint32_t strategy);  // an AI's state is changing: the mod keeps the bosses'
 void aimThrow(std::uint32_t strategy);  // an object is leaving the nozzle: its strategy, before the game reads the direction
-// A hit on Luigi (fn_800B9124), its data at hit: true when the accessibility settings cancel it.
-bool hitCancelled(std::uint32_t hit);
+// A hit on Luigi (fn_800B9124), its data at hit: what the accessibility settings make of it. Miss: the
+// attacker is told it missed; Landed: a harmless hit told it landed, with no reaction from Luigi.
+enum class HitOutcome { Normal, Miss, Landed };
+HitOutcome hitOutcome(std::uint32_t hit);
+// A lit candle flame (PECandle) is about to update, where the vacuum blows flames out: true when the
+// setting keeps it lit (not in the Parlor, whose puzzle is blowing them out).
+bool keepCandleLit(std::uint32_t flame);
+// A fight whose state changes go to last_run.log: bosses, portrait ghosts and Nana's yarn (170 to 172).
+bool isFightType(std::uint32_t type);
+void yarnSpilled();  // Nana's yarn has just left its basket for the floor
+// Mr. Luggs' food strategy ran this frame (fn_8014BFB0): its servings count drives his fight's speech.
+void noteLuggsFood(std::uint32_t strategy);
+// Mr. Luggs' fireball touched Luigi (his main strategy): true when his volley keeps its count (setting on).
+bool keepLuggsVolley(std::uint32_t strategy);
 // A health change from fn_800B9680, called by callerLr: true when the settings cancel it.
 bool damageCancelled(std::uint32_t lr, std::uint32_t callerLr);
 void keyCollected(std::uint32_t room, std::uint32_t key);  // a key (its number, actor +0x88) just taken in this room: says what it opens

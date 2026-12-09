@@ -8,6 +8,7 @@
 #include <dolphin/gx.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -145,7 +146,21 @@ void trace_enter(u32 addr, Ctx& c) {
 bool g_watchOn = false;
 namespace {
 u32 sWatchLo = 0, sWatchHi = 0, sWatchStride = 0, sWatchOffset = 0;
+// Single bytes added at run time by host code (watchByte), e.g. each candle flame's state.
+constexpr int kWatchBytesMax = 64;
+u32 sWatchBytes[kWatchBytesMax];
+std::atomic<int> sWatchByteCount{0};
 }  // namespace
+
+void watchByte(u32 a) {
+    const int n = sWatchByteCount.load();
+    for (int i = 0; i < n; i++)
+        if (sWatchBytes[i] == a) return;
+    if (n >= kWatchBytesMax) return;
+    sWatchBytes[n] = a;
+    sWatchByteCount.store(n + 1);
+    g_watchOn = true;
+}
 
 void initWatch() {
     // LM_VTX_RACE=1: every guest store is checked against vertex arrays still unprocessed draws read
@@ -174,6 +189,18 @@ void watch_store(u32 a, u32 v, int size) {
             sched::currentGuest());
     }
     const u32 phys = a & kHostMemMask;
+    for (int i = 0, n = sWatchByteCount.load(); i < n; i++) {
+        const u32 w = sWatchBytes[i] & kHostMemMask;
+        if (w >= phys && w < phys + u32(size)) {
+            const u32 fn = tRingPos ? tRing[(tRingPos - 1) % kRingSize] : 0;
+            char buf[256];
+            int k = 0;
+            for (int j = 2; j <= 8 && u32(j) <= tRingPos && k < 230; j++)
+                k += std::snprintf(buf + k, sizeof(buf) - k, " %08X", tRing[(tRingPos - u32(j)) % kRingSize]);
+            log("[watch] byte %08X: store%d = %08X in %08X, before:%s", sWatchBytes[i], size * 8, v, fn, buf);
+        }
+    }
+    if (sWatchLo == sWatchHi) return;
     if (phys + size <= (sWatchLo & kHostMemMask) || phys >= (sWatchHi & kHostMemMask)) return;
     if (sWatchStride && (phys - (sWatchLo & kHostMemMask)) % sWatchStride != sWatchOffset) return;
     const u32 fn = tRingPos ? tRing[(tRingPos - 1) % kRingSize] : 0;

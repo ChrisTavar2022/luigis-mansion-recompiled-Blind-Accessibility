@@ -64,6 +64,8 @@ bool outHasDevice();
 // Host pause (window lost focus): stop the device and the audio interrupt pacing; on resume
 // drop stale queued audio so playback restarts cleanly.
 void outSetPaused(bool paused);
+// Sound effect voices silenced, music left playing (the white cane: the game is held, music goes on).
+void setEffectsMuted(bool muted);
 bool outPaused();
 // Channel count of the host playback device (0 = unknown / no device), for the menu.
 int outDeviceChannels();

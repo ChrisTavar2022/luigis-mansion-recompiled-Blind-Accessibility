@@ -387,8 +387,47 @@ void drivePlayer(PADStatus* st, int me) {
         // Luigi who keeps his distance and breathes fire at one nearby).
         static const int sIdle = envInt("LM_BOSS_IDLE_DIST", map == 9 ? 1400 : 0);
         const float bx = gu::rdf(boss.actor + 0x44) - gu::rdf(l + 0x44), bz = gu::rdf(boss.actor + 0x4C) - gu::rdf(l + 0x4C);
-        const float bd = std::sqrt(bx * bx + bz * bz);
-        if (sIdle > 0 && bd < float(sIdle) - 100.0f) stickToward(l, -bx, -bz, 1.0f, p.stickX, p.stickY);
+        const float bd = std::max(1.0f, std::sqrt(bx * bx + bz * bz));
+        if (map == 9) {
+            // Bowser's roof: backing straight away pinned Luigi at the edge, where Bowser only walked
+            // up, breathed fire and drew him in, never throwing another bomb (the regression's Bowser
+            // runs stalled for the rest of the run, 2026-12-01; steering round him near the edge
+            // dithered as he moved). Instead, a spot on a ring well inside the roof (Luigi has been
+            // seen from x -3500 to 3500 and z -2700 to 100), far from Bowser and not past him, kept
+            // until he comes within 1400 of it (he throws bombs only at a Luigi that far off; nearer,
+            // he breathes fire and draws him in).
+            static int sSpot[2] = {-1, -1};
+            int& spot = sSpot[me];
+            const auto at = [](int i, float& x, float& z) {
+                const float a = float(i) * 3.14159265f / 6.0f;
+                x = 2300.0f * std::cos(a), z = -1250.0f + 1050.0f * std::sin(a);
+            };
+            const float hx = gu::rdf(boss.actor + 0x44), hz = gu::rdf(boss.actor + 0x4C);
+            const float lx = gu::rdf(l + 0x44), lz = gu::rdf(l + 0x4C);
+            float sx = 0, sz = 0;
+            if (spot >= 0) at(spot, sx, sz);
+            if (spot < 0 || std::hypot(sx - hx, sz - hz) < 1400.0f) {
+                float best = -1.0f;
+                for (int i = 0; i < 12; i++) {
+                    float x, z;
+                    at(i, x, z);
+                    // How close the walk there passes him.
+                    const float vx = x - lx, vz = z - lz, vv = std::max(1.0f, vx * vx + vz * vz);
+                    const float u = std::clamp(((hx - lx) * vx + (hz - lz) * vz) / vv, 0.0f, 1.0f);
+                    const float pass = std::hypot(lx + vx * u - hx, lz + vz * u - hz);
+                    const float score = std::hypot(x - hx, z - hz) * (pass < 700.0f ? 0.3f : 1.0f);
+                    if (score > best) best = score, spot = i;
+                }
+                at(spot, sx, sz);
+            }
+            const float tx = sx - gu::rdf(l + 0x44), tz = sz - gu::rdf(l + 0x4C);
+            if (std::hypot(tx, tz) > 150.0f) stickToward(l, tx, tz, 1.0f, p.stickX, p.stickY);
+        } else if (sIdle > 0 && bd < float(sIdle) - 100.0f)
+            stickToward(l, -bx, -bz, 1.0f, p.stickX, p.stickY);
+        if (now % 60 == 0)
+            log("[bossdrive] f%u P%d idle at %.0f,%.0f boss at %.0f,%.0f (d %.0f, state %X) stick %d,%d", now, sDrive,
+                gu::rdf(l + 0x44), gu::rdf(l + 0x4C), gu::rdf(boss.actor + 0x44), gu::rdf(boss.actor + 0x4C), bd, bossState,
+                p.stickX, p.stickY);
         return;
     }
     if (phase == Idle || !t.actor) return;

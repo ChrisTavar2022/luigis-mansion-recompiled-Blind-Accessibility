@@ -26,9 +26,26 @@ void afterRead(PADStatus* status);
 // PADControlMotor with the port's rumble setting applied.
 void controlMotor(u32 chan, u32 cmd);
 // A short buzz on port 1's gamepad, for accessibility cues, over the game's own rumble.
-void accessPulse(u32 ms);
+// Both return what happened, for the log: "ok", or why nothing was sent.
+std::string accessPulse(u32 ms);
+// Port 1's gamepad is a DualSense, a Switch Pro or a Switch 2 Pro controller: the vibration guides for
+// walls and doors and for the vacuum are for these (the user's choice, for their finer motors).
+bool hapticPad();
+// Port 1's right stick, -1 to 1 each way, y up positive (the white cane reads it while the game is
+// held). False with no gamepad on port 1.
+bool rightStick(float& x, float& y);
+bool leftStick(float& x, float& y);  // the same for the left stick
 // Port 1's two motors for the accessibility layer (0..1 each) for ms, over the game's own rumble.
-void accessRumble(float low, float high, u32 ms);
+// On a DualSense with its audio haptics open (haptics.h) the same mix plays as haptics.
+std::string accessRumble(float low, float high, u32 ms);
+// Port 1's DualSense plays real haptics now (USB, its sound device open, rumble on for the pad).
+bool accessHaptics();
+// A steady feel (haptics::Texture) at level for ms, placed by pan; without haptics the two motors at
+// low and high instead.
+void accessFeel(int texture, float level, u32 ms, float pan, float low, float high);
+// A one-shot (haptics::Effect); without haptics the motors at low and high for ms (0: nothing).
+void accessEffect(int effect, float gain, float pan, float low, float high, u32 ms);
+void accessPull(float lined, float pan, u32 ms);  // DualSense haptics only: the pull guide by how well lined up (haptics::pull)
 // The gamepad button (SDL_GamepadButton) bound to the GameCube A (b false) or B button on port 1's
 // gamepad, so the accessibility menus confirm and close with the same buttons as the game: Nintendo
 // pads have A on the right, other pads by position. -1: no gamepad, or not bound to a button.

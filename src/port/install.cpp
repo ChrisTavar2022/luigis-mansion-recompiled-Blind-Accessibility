@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -214,7 +215,7 @@ fs::path sysDir(Kind kind, bool create) {
 
 // Which system folder a file of the (flat) portable layout belongs in (Linux splits them).
 Kind kindOf(const std::string& name) {
-    if (name == "settings.ini" || name == "install.ini" || name == "settings.ini.tmp") return Kind::Config;
+    if (name == "settings.ini" || name == "install.ini" || name == "settings.ini.tmp" || name == "install.ini.tmp") return Kind::Config;
     if (name.rfind("pipeline_cache.", 0) == 0 || name.rfind("dawn_cache.", 0) == 0 || name == "imgui.log" ||
         name == "texture_dumps")
         return Kind::Cache;
@@ -840,14 +841,46 @@ void loadInstall() {
 }
 
 void saveInstall() {
-    std::ofstream out(longPath(configDir() / "install.ini"));
     const bool portable = dataLocation().portable;
-    out << "[install]\n";
-    out << "us_disc=" << sInstall.usDisc << '\n';
-    if (portable) out << "us_disc_rel=" << relToExe(sInstall.usDisc) << '\n';
-    out << "pal_disc=" << sInstall.palDisc << '\n';
-    if (portable) out << "pal_disc_rel=" << relToExe(sInstall.palDisc) << '\n';
-    out << "base=" << versionName(sInstall.base) << '\n';
+    std::ostringstream text;
+    text << "[install]\n";
+    text << "us_disc=" << sInstall.usDisc << '\n';
+    if (portable) text << "us_disc_rel=" << relToExe(sInstall.usDisc) << '\n';
+    text << "pal_disc=" << sInstall.palDisc << '\n';
+    if (portable) text << "pal_disc_rel=" << relToExe(sInstall.palDisc) << '\n';
+    text << "base=" << versionName(sInstall.base) << '\n';
+    const std::string want = text.str();
+    const fs::path path = longPath(configDir() / "install.ini");
+    // Saved at every start: left alone when unchanged, and otherwise written to a temporary file and
+    // renamed over it, so a power cut during start-up never leaves a blank install.ini (which sent the
+    // game back to the disc setup screen; seen after a storm, 2026-11-26).
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::ostringstream have;
+        have << in.rdbuf();
+        if (in && have.str() == want) return;
+    }
+    fs::path tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (out) out << want << std::flush;
+        if (!out) {
+            out.close();
+            std::error_code ec;
+            fs::remove(tmp, ec);
+            std::ofstream direct(path, std::ios::binary | std::ios::trunc);
+            direct << want;
+            return;
+        }
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) {  // install.ini held open by another program: write it in place instead
+        fs::remove(tmp, ec);
+        std::ofstream direct(path, std::ios::binary | std::ios::trunc);
+        direct << want;
+    }
 }
 
 void setLaunchArgs(int argc, char** argv) { sArgs.assign(argv, argv + argc); }

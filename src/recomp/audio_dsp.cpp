@@ -35,6 +35,8 @@ bool g_log = [] {
 }();
 
 namespace {
+std::atomic<bool> sEffectsMuted{false};  // setEffectsMuted
+
 
 constexpr u32 kSubframe = 80;      // samples per subframe (fixed by the microcode)
 constexpr u32 kBlockSize = 0x180;  // bytes per voice parameter block
@@ -538,7 +540,7 @@ void mixVoice(u32 i) {
                 }
             }
         }
-        const float g = music ? a.musicVolume : a.sfxVolume;
+        const float g = music ? a.musicVolume : sEffectsMuted.load(std::memory_order_relaxed) ? 0.0f : a.sfxVolume;
         if (g < 0.999f) {
             const s32 q = s32(std::clamp(g, 0.0f, 1.0f) * 32768.0f);
             for (u32 n = 0; n < kSubframe; n++) buf[n] = s16((s32(buf[n]) * q) >> 15);
@@ -882,5 +884,7 @@ bool dspRunSubframe() {
     }
     return true;
 }
+
+void setEffectsMuted(bool muted) { sEffectsMuted = muted; }
 
 }  // namespace recomp::audio

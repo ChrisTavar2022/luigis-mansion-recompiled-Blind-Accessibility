@@ -51,6 +51,7 @@ u32 copyDispCount();  // hle_gx.cpp
 #ifdef __APPLE__
 void hideWindowMacos(SDL_Window* w);  // macos_window.cpp
 #endif
+void moveToTestDesktop(SDL_Window* w);  // test_desktop.cpp: LM_DESKTOP=<n>
 #ifdef LM_STATIC_MODULE
 extern const GameModule kGameModule;  // generated func_table.cpp, linked in (lmrecomp)
 #endif
@@ -317,6 +318,7 @@ int main(int argc, char* argv[]) {
             SDL_SetWindowPosition(w, -32000, -32000);
 #endif
         }
+    moveToTestDesktop(aurora_get_window());
     // LM_MAXIMIZE=1 (testing): open the window maximized, as players often run it.
     if (std::getenv("LM_MAXIMIZE"))
         if (SDL_Window* w = aurora_get_window()) SDL_MaximizeWindow(w);
@@ -463,10 +465,18 @@ int main(int argc, char* argv[]) {
         const bool menuHold = !exiting && !shaderHold && recomp::access::active() && menu::isOpen();
         if (menuHold && std::getenv("LM_VIRTUAL_PAD")) controls::beforeRead();  // test pad, timed in reads
         const bool hold = shaderHold || menuHold;
-        static bool sHoldAudio = false;
-        if (hold != sHoldAudio) {
-            sHoldAudio = hold;
-            if (!paused) audio::outSetPaused(hold);
+        // The white cane holds the game but keeps its music (the user's wish): the audio device runs
+        // on, so the game's audio thread goes on playing, and every sound effect voice is silenced.
+        const bool caneHold = menuHold && recomp::access::caneActive();
+        static bool sHoldAudio = false, sCaneAudio = false;
+        if (caneHold != sCaneAudio) {
+            sCaneAudio = caneHold;
+            audio::setEffectsMuted(caneHold);
+        }
+        const bool holdAudio = hold && !caneHold;
+        if (holdAudio != sHoldAudio) {
+            sHoldAudio = holdAudio;
+            if (!paused) audio::outSetPaused(holdAudio);
         }
         // Test aid LM_FREEZE_AT=<frame>: from that game frame (copyDispCount) on, the guest is held
         // as for a focus loss while the host keeps presenting its last tape with the post-process

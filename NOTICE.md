@@ -16,6 +16,10 @@ The rest of `docs/accessibility/` and the port's accessibility code are adapted 
 `extern/tolk/` contains Tolk (https://github.com/ndarilek/tolk, LGPL 3.0, `LICENSE.txt`) and
 NVDA's controller client (`LICENSE-NVDA.txt`).
 
+`extern/prism/` contains Prism 0.18.4 (https://github.com/ethindp/prism, Mozilla Public License
+2.0; its source code is available there). Its `prism.dll` is shipped unmodified, with its notice
+(`Prism-NOTICE.md`) and the license texts of the code it includes (`Prism-LICENSES/`).
+
 lm-decomp does not accept AI-assisted contributions. Code in this repository that was
 written with AI assistance must not be submitted upstream to lm-decomp.
 

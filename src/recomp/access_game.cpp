@@ -525,8 +525,8 @@ constexpr RoomHint kRoomHints[] = {
     {0, When::Dark, "Shivers sits down here after fire scares him, and the candle burns him. Vacuum him while he is seated."},
     {0, When::JustCleared, "There is a mouse hole in the back right corner: press A at it in the search view."},
     {21, When::Dark, "Press A at each instrument except the piano. The drums are three. Then go to the piano. Answer water, or Super Mario Bros. 3. Vacuum up the sheet music."},
-    {9, When::Dark, "Vacuum the bananas first. Light the candelabras beside Mr. Luggs with fire, catch his two servers, and vacuum up his food. Dodge his fireballs until he tires."},
-    {8, When::Dark, "Vacuum the fridge door open. Shoot the ice ghost with fire."},
+    {9, When::Dark, "Vacuum up the banana peels first: they are under Thrown in the Go to menu, and Lock on aims the vacuum at each. Light the candelabras beside Mr. Luggs with fire, catch his two servers, and vacuum up his food. Dodge his fireballs until he tires."},
+    {8, When::Dark, "Vacuum the refrigerator door open: it is under Furniture in the Go to menu, and Lock on aims the vacuum at it. The ice ghost inside is hurt only by fire, and this room has none: with the fire medal from the Mirror Room's chest, vacuum up a fire spirit in the Dining Room next door, under Elements in the Go to menu there. Spray fire at the ghost with the left trigger, then vacuum it."},
     {8, When::JustCleared, "Take water from the sink to put out the burning door."},
     {11, When::Dark, "Water the sprout by the faucet, and again after each boss. Dodge Spooky three times to bring out Mr. Bones. Catch him, and his bone draws Spooky out with his heart showing."},
     {16, When::Dark, "Shake the tombstones to bring out three skeletons. After them, go to the big tombstone."},
@@ -538,7 +538,7 @@ constexpr RoomHint kRoomHints[] = {
     {47, When::JustCleared, "The white chest on the left table holds the ice medal. Take the floor emblem up to the ceiling, then the ceiling emblem down onto the table, and press A at the chest."},
     {40, When::Dark, "Light all five candelabras with fire, then walk to the middle of the room: the flames go out and the ghosts appear. Until this room is lit, its door to the Observatory leads back in here."},
     {41, When::Dark, "Press A at the telescope in the search view to look at the moon. The walls fade and a small balcony opens. A shining meteor flies in: vacuum it up, then throw it at the moon. A path of light then leads out to Mario's star."},
-    {46, When::Dark, "Knock over the yarn basket beside her chair: it is in the Go to menu under Furniture. Then hold the right trigger to pull in a yarn ball, and the left trigger throws it at Nana. Three hits show her heart."},
+    {46, When::Dark, "Her yarn sits in a basket on the table beside her chair: Yarn basket, under Furniture in Go to. Go there and press A to tip it over: the yarn spills onto the floor. Then hold the right trigger to pull in a yarn ball, and the left trigger throws it at Nana. Three hits show her heart."},
     {45, When::Dark, "Miss Petunia is in the bathtub, behind its curtain: the tub is in the Go to menu under Furniture, and the walk locks on for the vacuum. Pull the curtain back, dodge her water, spray her with ice, then vacuum."},
     {25, When::Dark, "Spin the helicopter mobile on the ceiling with the vacuum. Play hide and seek: leave, come back, and vacuum the boxes. The ones that shake hold the twins: once the boxes are out they are in the Go to menu under Furniture, and the mod says which ones shake. Vacuum the car and plane first."},
     {12, When::Dark, "Slim shoots billiard balls. Hold the right trigger: the vacuum turns to a ball. Once you hold one, the left trigger throws it at him. Three hits show his heart."},
@@ -666,6 +666,29 @@ DoorLock doorLock(u32 door) {
     return out;
 }
 
+// Doors the game has refused (its "locked" message) since Luigi came into the mansion, by door record.
+// The lock bits in the door table alone are not enough: in a loaded save they can still be set on doors
+// the game opens (the Foyer's door to the first floor hallway, 2026-11-26), so the vibration guide feels a
+// door as locked only once the game has refused it.
+namespace {
+std::mutex sRefusedM;
+std::set<u32> sRefused;
+u32 sRefusedMap = ~0u;
+void refusedMapCheck() {
+    const u32 map = rd32(kCurMap);
+    if (map != sRefusedMap) {
+        sRefused.clear();
+        sRefusedMap = map;
+    }
+}
+}  // namespace
+
+bool doorRefused(u32 record) {
+    std::lock_guard lk(sRefusedM);
+    refusedMapCheck();
+    return sRefused.count(record) != 0;
+}
+
 std::string doorName(u32 room) {
     if (rd32(kCurMap) != kMansionMap || room >= kRoomCount) return "";
     const char* name = roomName(room);
@@ -684,7 +707,7 @@ std::string lockedDoorText() {
     const u32 room = rd32(luigi + kActRoom) >> 24;
     const float x = gu::rdf(luigi + kActPos), z = gu::rdf(luigi + kActPos + 8);
     float best = 1e30f;
-    u32 other = ~0u;
+    u32 other = ~0u, record = ~0u;
     for (u32 i = 0; i < 128; i++) {
         const u32 d = doors + i * 0x1C;
         if (rd8(d) == 0) break;
@@ -694,7 +717,13 @@ std::string lockedDoorText() {
         if (dist < best) {
             best = dist;
             other = a == room ? b : a;
+            record = i;
         }
+    }
+    if (record != ~0u) {  // the vibration guide feels this door as locked from now on (doorRefused)
+        std::lock_guard lk(sRefusedM);
+        refusedMapCheck();
+        sRefused.insert(record);
     }
     const char* name = other == ~0u ? "" : roomName(other);
     // The Mirror Room's seal: its candles are the only ones that open a door (candleResult in
@@ -1321,17 +1350,24 @@ void keyCollected(u32 room, u32 key) {
     say("Key collected. The map shows locked doors.", false);
 }
 
-bool sayStatus() {
+bool inPlay() {
     if (port::usCodeFeature() != port::Avail::Yes || rd32(kCurScene) != kSceneMain) return false;
     const u32 luigi = rd32(kActorSlots);
     if (!gu::inMem1(luigi)) return false;
-    // In a menu, a cutscene or a conversation the stick repeats what was said instead.
+    // Not in a menu, a cutscene or a conversation.
     if (sTitle.running() || sFileMenu.running() || sPause.running() || sSave.running() || sAccount.running() || sStyle.running() || sGbhMap.running()) return false;
     if (rd32(kCurMap) != kTrainingMap && (rd32(kEvent + kEventCursor) != 0 || rd32(kMenuOff) != 0)) return false;
     for (u32 slot = 0; slot < 4; slot++)
         if (rd32(kState + slot * 4) != 0) return false;
     const s32 health = s16(rd16(luigi + kHealth));
-    if (health < 0 || health > kHealthMax) return false;
+    return health >= 0 && health <= kHealthMax;
+}
+
+bool sayStatus() {
+    // In a menu, a cutscene or a conversation the stick repeats what was said instead.
+    if (!inPlay()) return false;
+    const u32 luigi = rd32(kActorSlots);
+    const s32 health = s16(rd16(luigi + kHealth));
     // Each press says the next thing. After a pause the next press starts over, so the first thing
     // is always the same one press away.
     static int sNext = 0;
@@ -1538,6 +1574,22 @@ HLE(setNextState__13EnemyStrategyFUs) {
         if (!hooked && rd32(sub + 0x10) < access::kStunFrames * (length + 1)) return;
     }
     access::noteStrategy(sub);
+    // Fight states (state now -> next) of every boss, portrait ghost and Nana's yarn, so the user's
+    // last_run.log shows how far a fight got (2026-12-02: Mr. Luggs and Nana stuck in their play).
+    // Test aid LM_ACCESS_STATE_LOG=<actor type>: that type only.
+    static const int sStateLog = std::getenv("LM_ACCESS_STATE_LOG") ? std::atoi(std::getenv("LM_ACCESS_STATE_LOG")) : -1;
+    if (gu::inMem1(sub)) {
+        const u32 thought = rd32(sub + 4);
+        const u32 actor = gu::inMem1(thought) ? rd32(thought + 0x808) : 0;
+        const s32 type = gu::inMem1(actor) ? s32(rd32(actor + 0x3C)) : -1;
+        // Nana's yarn leaves its basket (state D) for the floor (5) when A is pressed at the basket, once her
+        // fight has started (seen 2026-12-04, test nana): said once, as the next step starts there.
+        if (type >= 170 && type <= 172 && rd16(sub + 0xE) == 0xD && (c.r[4] & 0xFFFF) == 5) access::yarnSpilled();
+        if (type >= 0 && (sStateLog >= 0 ? type == sStateLog : access::isFightType(u32(type))) && rd16(sub + 0xE) != (c.r[4] & 0xFFFF))
+            std::printf("[state] type %d strategy %08X state %X -> %X, health %d%s\n", type, sub, rd16(sub + 0xE), c.r[4] & 0xFFFF, s32(s16(rd16(actor + 0xFC))),
+                        // Mr. Luggs: fireballs left in this volley (+0x155), volleys done (+0x16A), the cap flag (+0x22C).
+                        type == 44 ? (" volley " + std::to_string(rd8(sub + 0x155)) + " done " + std::to_string(rd8(sub + 0x16A)) + " cap " + std::to_string(rd8(sub + 0x22C))).c_str() : "");
+    }
     callOriginal(c, "setNextState__13EnemyStrategyFUs");
 }
 
@@ -1550,13 +1602,71 @@ HLE(getEnemyLightBindFrame__Q24Koga14EnTypesManagerFi) {
 }
 
 // A hit on Luigi: the attacker is in the hit's data. A cancelled one returns as the handler's own
-// checks do when no hit lands (0).
+// checks do when no hit lands (0); an absorbed one (no damage, setting on) as a landed hit (1) with
+// none of Luigi's reaction.
 HLE(fn_800B9124) {
-    if (access::hitCancelled(c.r[4])) {
-        c.r[3] = 0;
-        return;
+    switch (access::hitOutcome(c.r[4])) {
+    case access::HitOutcome::Miss: c.r[3] = 0; return;
+    case access::HitOutcome::Landed: c.r[3] = 1; return;
+    case access::HitOutcome::Normal: break;
     }
     callOriginal(c, "fn_800B9124");
+}
+
+// A lit candle flame's update (state 1 to 3): with the vacuum's stream on it, the game puts it out
+// (state 4, and 12 into its emitter's +0xBE) through the stream's collision test. With "Lit candles
+// stay lit" that is undone at once; nothing else in the update is touched.
+HLE(fn_80163D58) {
+    const u32 flame = c.r[3];
+    const bool keep = access::keepCandleLit(flame);
+    const u8 state = keep ? rd8(flame + 0x10) : 0;
+    const u32 emitter = keep ? rd32(flame + 0x30) : 0;
+    const bool haveEmitter = keep && gu::inMem1(emitter);
+    const u16 emitterTimer = haveEmitter ? rd16(emitter + 0xBE) : 0;
+    callOriginal(c, "fn_80163D58");
+    if (keep && state != 4 && rd8(flame + 0x10) == 4) {
+        wr8(flame + 0x10, state);
+        if (haveEmitter) wr16(emitter + 0xBE, emitterTimer);
+        static u32 sKept = 0;
+        if (sKept++ % 100 == 0) recomp::log("[access] a lit candle kept from going out (%u so far)", sKept);
+    }
+}
+
+// Mr. Luggs' fireball collision (his update, each frame a fireball flies): a touch on Luigi zeroes
+// the volley's fireballs left (+0x155) and the volley setup (fn_8014B354) refills it, so the volley
+// starts over and only a whole volley dodged tires him. With "Fireballs that touch you still count"
+// the count he had is put back: the touching fireball counts as dodged. The hit itself is unchanged.
+HLE(fn_8014B208) {
+    const u32 luggs = c.r[3];
+    const bool keep = access::keepLuggsVolley(luggs);
+    const u8 left = keep ? rd8(luggs + 0x155) : 0;
+    callOriginal(c, "fn_8014B208");
+    if (keep && rd8(luggs + 0x155) > left) {
+        wr8(luggs + 0x155, left);
+        recomp::log("[access] Mr. Luggs: fireball touched Luigi, volley kept (%u left, %u done)", unsigned(left), unsigned(rd8(luggs + 0x16A)));
+    }
+}
+
+// Mr. Luggs' food, each frame of his second strategy (r3; r4 his actor, food actor at +0x808): with the
+// vacuum on the food (+0x1E8 byte) it drains the plate (+0x1D0, shown as the food's health) and adds the
+// same to +0x1C8; past the serving size (+0x1D4 for the first, +0x1CC after) a serving is done
+// (+0x1E0 counts down). At 0 he gets angry (next state 4) and flag 169 is set, which his eating states
+// (1 and 2) wait for. Logged on change, to find why the user's fight never turned angry (2026-12-02).
+HLE(fn_8014BFB0) {
+    const u32 s = c.r[3];
+    callOriginal(c, "fn_8014BFB0");
+    if (!gu::inMem1(s)) return;
+    access::noteLuggsFood(s);
+    static u32 sLast[4] = {~0u, ~0u, ~0u, ~0u};
+    const u32 now[4] = {rd32(s + 0x1E0), u32(rd8(s + 0x1E8)), u32(rdf32(s + 0x1D0)), u32(rdf32(s + 0x1C8))};
+    if (now[0] != sLast[0] || now[1] != sLast[1] || now[2] / 10 != sLast[2] / 10 || now[3] / 10 != sLast[3] / 10) {
+        // With the suction reach (+0x1D8, it shrinks each serving) and Luigi's distance from the food.
+        const u32 thought = rd32(s + 4), food = gu::inMem1(thought) ? rd32(thought + 0x808) : 0, luigi = rd32(access::kActorSlots);
+        const float d = gu::inMem1(food) && gu::inMem1(luigi) ? std::hypot(rdf32(food + access::kActPos) - rdf32(luigi + access::kActPos), rdf32(food + access::kActPos + 8) - rdf32(luigi + access::kActPos + 8)) : -1.0f;
+        recomp::log("[access] Mr. Luggs' food: servings left %d, vacuum on it %u, plate %u, drained %u of %.0f (first %.0f), reach %.0f, Luigi %.0f away", s32(now[0]), now[1], now[2], now[3],
+                    rdf32(s + 0x1CC), rdf32(s + 0x1D4), rdf32(s + 0x1D8), d);
+        std::memcpy(sLast, now, sizeof(now));
+    }
 }
 
 // A file load by name: event scripts come through here.

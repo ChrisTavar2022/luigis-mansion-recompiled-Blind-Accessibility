@@ -665,6 +665,25 @@ int huntPort() {
 }
 u32 hunter() { return huntPort() ? coop::cachedPlayer(1) : rd32(kActorSlots); }
 
+// LM_GHOST_HUNT_TYPES=<type>,...: the actor types the hunt aid goes for (all when unset).
+bool huntType(u32 actor) {
+    static const std::vector<u32> sTypes = [] {
+        std::vector<u32> v;
+        if (const char* e = std::getenv("LM_GHOST_HUNT_TYPES"))
+            for (const char* p = e; *p;) {
+                char* end = nullptr;
+                const unsigned long t = std::strtoul(p, &end, 10);
+                if (end == p) break;
+                v.push_back(u32(t));
+                p = *end == ',' ? end + 1 : end;
+            }
+        return v;
+    }();
+    if (sTypes.empty()) return true;
+    const u32 t = rd32(actor + kActType);
+    return std::find(sTypes.begin(), sTypes.end(), t) != sTypes.end();
+}
+
 void testPad(u16& buttons, s8& stickX, s8& stickY, s8& cY, u8& triggerR) {
     static const bool sHunt = envFlag("LM_GHOST_HUNT");
     // LM_GHOST_HUNT=1 turns the flashlight onto the ghost when its AI enters state 0xA (the
@@ -676,12 +695,14 @@ void testPad(u16& buttons, s8& stickX, s8& stickY, s8& cY, u8& triggerR) {
     if (!sHunt || !enabled()) return;
     const u32 l = hunter();
     if (!guestPtr(l) || sFrame < 150) return;
-    // Target: the nearest drawn, visible ghost.
+    // Target: the nearest drawn, visible ghost (LM_GHOST_HUNT_TYPES=<type>,...: only those actor types,
+    // e.g. 56 for Mr. Luggs' waiters, not Mr. Luggs himself at the table beside them).
     const V3 lp{rdf32(l + kActPos), rdf32(l + kActPos + 4), rdf32(l + kActPos + 8)};
     u32 best = 0;
     float bestD = 1e9f;
     for (auto& [a, tr] : sTracks) {
         if (tr.lastFrame + 2 < sFrame || (tr.alpha < 0.05f && !recent(tr.lastHeld, 3))) continue;
+        if (!huntType(a)) continue;
         const float dx = tr.world.x - lp.x, dz = tr.world.z - lp.z, d = std::sqrt(dx * dx + dz * dz);
         if (d < bestD) bestD = d, best = a;
     }
@@ -790,7 +811,7 @@ void onMainView(Ctx& c) {
     }();
     static const u32 thoughtFn = guestSymbol("fn_800C0F08");
     for (auto& [a, tr] : sTracks) {
-        if (tr.lastFrame != sFrame || !guestPtr(tr.thought) || tr.alpha < 0.05f) continue;
+        if (tr.lastFrame != sFrame || !guestPtr(tr.thought) || tr.alpha < 0.05f || !huntType(a)) continue;
         const u32 ai = aiState(tr.thought) & 0xFFFF;
         bool want = false;
         for (const char* p = sBeam; *p; p++) {

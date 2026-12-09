@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(lmport LANGUAGES C CXX VERSION 0.5.1)
+project(lmport LANGUAGES C CXX VERSION 0.6.0)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
@@ -131,7 +131,8 @@ set_source_files_properties(src/port/update.cpp PROPERTIES COMPILE_DEFINITIONS "
 
 function(lm_runtime_target tgt)
     target_include_directories(${tgt} PRIVATE src
-        ${CMAKE_SOURCE_DIR}/extern/aurora/include/dolphin ${CMAKE_SOURCE_DIR}/extern/aurora/include)
+        ${CMAKE_SOURCE_DIR}/extern/aurora/include/dolphin ${CMAKE_SOURCE_DIR}/extern/aurora/include
+        ${CMAKE_SOURCE_DIR}/extern/prism/include)  # Prism's header only: prism.dll is loaded at run time
     target_compile_definitions(${tgt} PRIVATE TARGET_PC=1)
     target_link_libraries(${tgt} PRIVATE aurora::main aurora::core aurora::gx aurora::vi aurora::pad
         aurora::si aurora::os aurora::dvd aurora::card)
@@ -149,8 +150,8 @@ function(lm_runtime_target tgt)
             add_custom_command(TARGET ${tgt} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_dawn_extra_dlls} $<TARGET_FILE_DIR:${tgt}>)
         endif ()
-        # Screen reader output (extern/tolk/README.md), loaded at run time.
-        file(GLOB _tolk_dlls "${CMAKE_SOURCE_DIR}/extern/tolk/*.dll")
+        # Screen reader output (extern/prism/README.md, extern/tolk/README.md as its fallback), loaded at run time.
+        file(GLOB _tolk_dlls "${CMAKE_SOURCE_DIR}/extern/prism/*.dll" "${CMAKE_SOURCE_DIR}/extern/tolk/*.dll")
         add_custom_command(TARGET ${tgt} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_tolk_dlls} $<TARGET_FILE_DIR:${tgt}>)
     elseif (APPLE)
@@ -244,6 +245,8 @@ if (WIN32)
     install(FILES packaging/windows/README.txt DESTINATION .)
     install(FILES extern/tolk/LICENSE.txt DESTINATION . RENAME Tolk-LICENSE.txt)
     install(FILES extern/tolk/LICENSE-NVDA.txt DESTINATION . RENAME NVDA-Client-LICENSE.txt)
+    install(FILES extern/prism/NOTICE.md DESTINATION . RENAME Prism-NOTICE.md)
+    install(DIRECTORY extern/prism/LICENSES/ DESTINATION Prism-LICENSES)
     install(CODE "
         file(GLOB _dlls \"$<TARGET_FILE_DIR:LuigisMansionRecomp>/*.dll\")
         file(INSTALL \${_dlls} DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")")

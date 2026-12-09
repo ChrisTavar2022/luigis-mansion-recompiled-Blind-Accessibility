@@ -56,6 +56,7 @@ std::vector<u8> readDiscItem(const char* disc, const char* inner);  // gallery.c
 namespace recomp::access::nav {
 namespace {
 
+constexpr float kPeelMargin = 35.0f;  // a banana peel blocks routes this far beyond Luigi's body radius
 constexpr float kCell = 20.0f;
 constexpr float kBodyHigh = 110.0f;  // the top of his body: a wall between a step and this blocks him
 constexpr float kBodyRadius = 45.0f;
@@ -138,7 +139,7 @@ constexpr ModelWord kModelWords[] = {
     {"booka", "Book"}, {"bookb", "Book"}, {"book", "Bookshelf"}, {"o_hon", "Books"}, {"o_syo", "Books"},
     {"gakub", "Picture"}, {"opic", "Picture"}, {"tpic", "Picture"}, {"pic", "Picture"}, {"oe", "Picture"}, {"o_e", "Picture"},
     {"papa", "Toilet paper"}, {"otoire", "Toilet"}, {"tank", "Toilet tank"}, {"bath", "Bathtub"}, {"senmen", "Sink"}, {"sen", "Sink"}, {"wash", "Sink"},
-    {"bed", "Bed"}, {"bil", "Billiard table"}, {"bin", "Bottle"}, {"drink", "Drink"}, {"ocup", "Cup"}, {"food", "Food"}, {"a_groc", "Groceries"}, {"sara", "Plate"}, {"o_sara", "Plate"},
+    {"bed", "Bed"}, {"bil", "Billiard table"}, {"bin", "Bottle"}, {"drink", "Drink"}, {"ocup", "Cup"}, {"food", "Dish"}, {"a_groc", "Groceries"}, {"sara", "Plate"}, {"o_sara", "Plate"},
     {"box", "Box"}, {"obox", "Box"}, {"oldbox", "Box"}, {"wbox", "Box"}, {"a_wbox", "Box"}, {"trsbx", "Box"}, {"ohako", "Box"},
     {"a_barr", "Barrel"}, {"a_drum", "Drum"}, {"o_taiko", "Drum"}, {"o_piano", "Piano"}, {"o_harpu", "Harp"}, {"o_basu", "Double bass"}, {"o_mokin", "Xylophone"}, {"o_rapa", "Horn"},
     {"bake", "Bucket"}, {"obaketu", "Bucket"}, {"a_buck", "Bucket"}, {"hoki", "Broom"}, {"oiron", "Ironing board"},
@@ -185,7 +186,7 @@ constexpr struct {
     {24, "moku", "vacuum it to rock it"},
     {25, "heri", "vacuum it to spin it"},
     {52, "o_sika", "vacuum it to shake it"},
-    {46, "o_tuku1", "knock it over to spill the yarn, then vacuum a ball and throw it at Nana"},
+    {46, "o_tuku1", "press A at it to tip the yarn out, then vacuum a ball and throw it at Nana"},
     {13, "cam", "press A at it to start the film"},
     {45, "bath45", "vacuum the curtain back to find Miss Petunia"},
 };
@@ -832,6 +833,7 @@ void runJob(const std::shared_ptr<Job>& job) {
 
 std::mutex sM;  // the menu runs on the host thread, the walking in PADRead
 std::vector<Object> sObjects;
+std::vector<std::array<float, 3>> sHazards;  // banana peels in Luigi's room (setHazards)
 float sLuigi[3] = {};
 float sRoom[4] = {};  // Luigi's room: min x, min z, max x, max z
 u32 sRoomNumber = 0;
@@ -1053,6 +1055,21 @@ std::vector<Object> furnitureObjects() {
 }
 
 // Where it is from Luigi, in the camera's frame: stick up is forward.
+// Which way to tilt the nozzle for a thing (the user, 2026-12-02: "dimensions to items ... whether
+// they have to point up, down or even level"): its height against the nozzle's, about 100 above Luigi's
+// feet, over the floor distance it is worked from (where a walk stops, else where he stands). The
+// same bounds as the spoken tilt ("Vacuum pointing up"), so the words match what he hears as he tilts.
+constexpr float kNozzleHeight = 100.0f;  // as access_world.cpp's kNozzleHeight (the boss lock's tilt)
+int tiltFor(const Object& o, float flat) {
+    const float h = o.height > kNoHeight * 0.5f ? o.height : o.aim != Aim::None && o.aimY != 0.0f ? o.aimY : kNoHeight;
+    if (h < kNoHeight * 0.5f) return 2;  // not known, or nothing for the nozzle
+    const float dy = h - (sLuigi[1] + kNozzleHeight);
+    if (std::abs(dy) > kLevelGap) return 2;  // another floor: the walk says that
+    const float s = dy / std::hypot(std::max(flat, 40.0f), dy);
+    return s > 0.3f ? 1 : s < -0.3f ? -1 : 0;
+}
+const char* tiltWords(int t) { return t == 1 ? "vacuum up" : t == -1 ? "vacuum down" : t == 0 ? "vacuum level" : ""; }
+
 std::string describe(const Object& o) {
     const float dx = o.x - sLuigi[0], dz = o.z - sLuigi[2];
     const float dist = std::hypot(dx, dz);
@@ -1062,7 +1079,9 @@ std::string describe(const Object& o) {
     if (where.empty()) where = "here";
     // Two doors can stand one above the other, as in the Foyer.
     const float up = o.y - sLuigi[1];
-    return where + (dist < 250.0f ? ", near" : dist < 700.0f ? "" : ", far") + (up > kLevelGap ? ", upstairs" : up < -kLevelGap - kDoorHeight ? ", downstairs" : "");
+    const int tilt = tiltFor(o, o.reach > 0.0f ? std::min(o.reach, dist) : dist);
+    return where + (dist < 250.0f ? ", near" : dist < 700.0f ? "" : ", far") + (up > kLevelGap ? ", upstairs" : up < -kLevelGap - kDoorHeight ? ", downstairs" : "") +
+           (tilt != 2 ? std::string(", ") + tiltWords(tilt) : "");
 }
 
 // What the menu offers: every object, repeated names numbered, nearest first. Call with sM held.
@@ -1213,6 +1232,10 @@ void startPlan() {
     r.box[3] = sRoom[3] + kRoomMargin;
     for (const Object& o : sObjects)
         if ((o.category == Category::Chests || o.category == Category::Toads || o.category == Category::People) && (o.id != sWalk.target.id || sWalk.side >= 0)) r.blocks.push_back({o.x, o.y, o.z, o.reach - 15.0f});  // a chest walk goes round its own chest
+    // Banana peels: a slip knocks Luigi down, stops the walk and spoils a lock (Mr. Luggs' Dining Room,
+    // 2026-11-26). A peel he is walking to (vacuuming it up) is not avoided.
+    for (const auto& h : sHazards)
+        if (std::hypot(h[0] - sWalk.target.x, h[2] - sWalk.target.z) > 30.0f) r.blocks.push_back({h[0], h[1], h[2], kBodyRadius + kPeelMargin});
     job->solids = r.blocks.size();
     for (const Vec2& p : sWalk.extraBlocks) r.blocks.push_back({p.x, sLuigi[1], p.z, kBodyRadius + 15.0f});
     sWalk.job = job;
@@ -1239,9 +1262,18 @@ void lockOn() {
 }
 
 void finish(const std::string& text, bool interrupt) {
-    if (logOn()) std::printf("[nav] end: %s\n", text.c_str());
+    // Where the walk ends at something for the nozzle, which way to tilt it from there.
+    std::string said = text;
+    if (sWalk.on && (text.rfind("Near ", 0) == 0 || text.rfind("At ", 0) == 0 || text.rfind("As close", 0) == 0)) {
+        const int tilt = tiltFor(sWalk.target, std::hypot(sWalk.target.x - sLuigi[0], sWalk.target.z - sLuigi[2]));
+        if (tilt != 2) {
+            if (!said.empty() && said.back() != '.') said += '.';
+            said += tilt == 1 ? " Point the vacuum up." : tilt == -1 ? " Point the vacuum down." : " Keep the vacuum level.";
+        }
+    }
+    if (logOn()) std::printf("[nav] end: %s\n", said.c_str());
     sWalk.on = false;
-    say(text, interrupt);
+    say(said, interrupt);
 }
 
 }  // namespace
@@ -1319,7 +1351,10 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
     if (const char* v = std::getenv("LM_ACCESS_TEST_WALK")) {
         static int sReads = 0;
         int wait = 0, category = 0;
-        if (std::sscanf(v, "%d:%d", &wait, &category) == 2 && !sWalk.on && ++sReads >= wait) {
+        // LM_ACCESS_TEST_WALK_MAX=<n>: no more than n walks (a player walks once, then holds the vacuum).
+        static const int sMaxWalks = std::getenv("LM_ACCESS_TEST_WALK_MAX") ? std::atoi(std::getenv("LM_ACCESS_TEST_WALK_MAX")) : 0;
+        static int sWalksStarted = 0;
+        if (std::sscanf(v, "%d:%d", &wait, &category) == 2 && !sWalk.on && (sMaxWalks <= 0 || sWalksStarted < sMaxWalks) && ++sReads >= wait) {
             sReads = wait - 300;
             // LM_ACCESS_TEST_WALK_SEQ=<category>[/<name start>],...: one per walk, the last again after.
             std::string seqName;
@@ -1343,6 +1378,7 @@ bool drive(float rightX, float rightZ, u16& button, s8& stickX, s8& stickY) {
                     (!std::getenv("LM_ACCESS_TEST_WALK_NAME") || targetName(o).rfind(std::getenv("LM_ACCESS_TEST_WALK_NAME"), 0) == 0) &&
                     (seqName.empty() || targetName(o).rfind(seqName, 0) == 0)) {
                     startWalk(o);
+                    sWalksStarted++;
                     break;
                 }
         }
@@ -1909,6 +1945,214 @@ void drawMenu() {
         }
     }
     ImGui::End();
+}
+
+void setHazards(std::vector<std::array<float, 3>> peels) {
+    std::lock_guard lk(sM);
+    sHazards = std::move(peels);
+}
+
+bool caneView(CaneView& out) {
+    std::lock_guard lk(sM);
+    if (sMap == 0 && sObjects.empty()) return false;
+    out.things.clear();
+    std::shared_ptr<const NavMap> nav;
+    {
+        std::lock_guard nk(sNavM);
+        nav = sNav;
+    }
+    for (const Object& o : listObjects()) {
+        if (o.category == Category::Hidden) continue;  // the user's choice: as the Go to menu shows the room
+        // Only Luigi's room (and what stands in its doorways).
+        if (o.x < sRoom[0] - 60.0f || o.x > sRoom[2] + 60.0f || o.z < sRoom[1] - 60.0f || o.z > sRoom[3] + 60.0f) continue;
+        CaneThing t{o.x, o.y, o.z, targetName(o), o.category};
+        t.tilt = tiltWords(tiltFor(o, std::hypot(o.x - sLuigi[0], o.z - sLuigi[2])));
+        if (o.row != ~0u && nav)
+            for (const Furniture& f : nav->furniture)
+                if (f.row == o.row && f.room == sRoomNameIndex) {
+                    t.halfX = f.halfX;
+                    t.halfZ = f.halfZ;
+                    break;
+                }
+        out.things.push_back(std::move(t));
+    }
+    for (int i = 0; i < 3; i++) out.luigi[i] = sLuigi[i];
+    for (int i = 0; i < 4; i++) out.room[i] = sRoom[i];
+    out.nameIndex = sRoomNameIndex;
+    return sRoom[2] > sRoom[0] && sRoom[3] > sRoom[1];
+}
+
+bool floorAt(float x, float z, float nearY, float& y) {
+    std::shared_ptr<const NavMap> nav;
+    {
+        std::lock_guard lk(sNavM);
+        nav = sNav;
+    }
+    if (!nav || nav->map != int(sMap)) return false;
+    const NavMap& m = *nav;
+    const int cx = m.cellX(x), cz = m.cellZ(z);
+    if (!m.inside(cx, cz)) return false;
+    int best = -1;
+    float bestD = kStepUp;
+    for (int l = 0; l < m.count[m.cell(cx, cz)]; l++) {
+        const float d = std::abs(m.height[m.node(cx, cz, l)] - nearY);
+        if (d <= bestD) {
+            bestD = d;
+            best = l;
+        }
+    }
+    if (best < 0 || m.blocked[m.node(cx, cz, best)]) return false;
+    y = m.height[m.node(cx, cz, best)];
+    return true;
+}
+
+bool floorBelow(float x, float z, float nearY) {
+    std::shared_ptr<const NavMap> nav;
+    {
+        std::lock_guard lk(sNavM);
+        nav = sNav;
+    }
+    if (!nav || nav->map != int(sMap)) return false;
+    const NavMap& m = *nav;
+    const int cx = m.cellX(x), cz = m.cellZ(z);
+    if (!m.inside(cx, cz)) return false;
+    bool below = false;
+    for (int l = 0; l < m.count[m.cell(cx, cz)]; l++) {
+        const float h = m.height[m.node(cx, cz, l)];
+        if (std::abs(h - nearY) <= kStepUp) return false;  // floor (open or closed) on this level
+        if (h < nearY - kStepUp) below = true;
+    }
+    return below;
+}
+
+bool floorClosed(float x, float z, float nearY) {
+    std::shared_ptr<const NavMap> nav;
+    {
+        std::lock_guard lk(sNavM);
+        nav = sNav;
+    }
+    if (!nav || nav->map != int(sMap)) return false;
+    const NavMap& m = *nav;
+    const int cx = m.cellX(x), cz = m.cellZ(z);
+    if (!m.inside(cx, cz)) return false;
+    for (int l = 0; l < m.count[m.cell(cx, cz)]; l++)
+        if (std::abs(m.height[m.node(cx, cz, l)] - nearY) <= kStepUp && m.blocked[m.node(cx, cz, l)]) return true;
+    return false;
+}
+
+// What lies around Luigi, read from the layout every input read. Luigi's middle cannot come nearer than
+// his body's radius (45) to a wall, and the cells that near a wall are closed (blocked), so standing
+// against one, a closed cell lies just beside him. A floor that drops away more than a step is felt
+// as a wall too. Stairs: the floor followed outward cell by cell (a step at a time, as he walks) is
+// higher one way and lower the other.
+Feel feel(float x, float y, float z, std::uint32_t nameIndex) {
+    std::shared_ptr<const NavMap> nav;
+    {
+        std::lock_guard lk(sNavM);
+        nav = sNav;
+    }
+    Feel out;
+    if (!nav) return out;
+    const NavMap& m = *nav;
+    const auto layerNear = [&](int cx, int cz, float h, float within) -> int {
+        if (!m.inside(cx, cz)) return -1;
+        int best = -1;
+        float bestD = within;
+        for (int l = 0; l < m.count[m.cell(cx, cz)]; l++) {
+            const float d = std::abs(m.height[m.node(cx, cz, l)] - h);
+            if (d <= bestD) {
+                bestD = d;
+                best = l;
+            }
+        }
+        return best;
+    };
+    const int cx = m.cellX(x), cz = m.cellZ(z);
+    const int own = layerNear(cx, cz, y, kStartHeight);
+    if (own < 0) return out;
+    out.known = true;
+    const float floorY = m.height[m.node(cx, cz, own)];
+    // Touch: the cells within this reach of his middle, all round.
+    constexpr float kTouch = 30.0f;
+    const int span = int(std::ceil(kTouch / kCell));
+    for (int dz = -span; dz <= span && !out.wall; dz++)
+        for (int dx = -span; dx <= span && !out.wall; dx++) {
+            if (dx == 0 && dz == 0) continue;
+            const Vec2 c = m.centre(cx + dx, cz + dz);
+            if (std::hypot(c.x - x, c.z - z) > kTouch + kCell * 0.5f) continue;
+            const int l = layerNear(cx + dx, cz + dz, floorY, kStepUp);
+            if (l < 0 || m.blocked[m.node(cx + dx, cz + dz, l)]) out.wall = true;
+        }
+    // Which way the wall lies: the closed cells a little wider round him, the nearer the heavier. At a
+    // corner it swings from one wall to the other (the vibration guide's corner tap).
+    if (out.wall) {
+        constexpr float kSide = 60.0f;
+        const int wide = int(std::ceil(kSide / kCell));
+        float sx = 0, sz = 0;
+        for (int dz = -wide; dz <= wide; dz++)
+            for (int dx = -wide; dx <= wide; dx++) {
+                if (dx == 0 && dz == 0) continue;
+                const Vec2 c = m.centre(cx + dx, cz + dz);
+                const float ox = c.x - x, oz = c.z - z, d = std::hypot(ox, oz);
+                if (d > kSide || d < 1.0f) continue;
+                const int l = layerNear(cx + dx, cz + dz, floorY, kStepUp);
+                if (l >= 0 && !m.blocked[m.node(cx + dx, cz + dz, l)]) continue;
+                const float w = 1.0f / (d * d);  // unit direction weighed by 1 / distance
+                sx += ox * w;
+                sz += oz * w;
+            }
+        const float len = std::hypot(sx, sz);
+        if (len > 1e-6f) {
+            out.wallX = sx / len;
+            out.wallZ = sz / len;
+        }
+    }
+    // Stairs: sixteen ways out, 5 cells (100 units) each, following the floor a step at a time.
+    constexpr int kStairCells = 5;
+    constexpr float kStairRise = 25.0f;  // a step is about 30: one step either way is stairs
+    // Up is the rise of every way out added together, each weighed by how much it climbs; down the
+    // same for the falls. One way picked alone wobbled between neighbours ("up north-west" on stairs
+    // that run north).
+    float upX = 0, upZ = 0, downX = 0, downZ = 0, hiD = 0, loD = 0;
+    for (int k = 0; k < 16; k++) {
+        const float a = float(k) * 0.392699f;
+        const float ux = std::cos(a), uz = std::sin(a);
+        float h = floorY;
+        bool ok = true;
+        for (int s = 1; s <= kStairCells && ok; s++) {
+            const int px = m.cellX(x + ux * kCell * float(s)), pz = m.cellZ(z + uz * kCell * float(s));
+            const int l = layerNear(px, pz, h, kStepUp);
+            if (l < 0 || m.blocked[m.node(px, pz, l)]) ok = false;
+            else h = m.height[m.node(px, pz, l)];
+        }
+        if (!ok) continue;
+        const float d = h - floorY;
+        hiD = std::max(hiD, d);
+        loD = std::min(loD, d);
+        if (d > 0) upX += ux * d, upZ += uz * d;
+        else downX -= ux * d, downZ -= uz * d;
+    }
+    const float upLen = std::hypot(upX, upZ), downLen = std::hypot(downX, downZ);
+    if (hiD > kStairRise && loD < -kStairRise && upLen > 1e-3f && downLen > 1e-3f) {
+        out.stairs = true;
+        out.upX = upX / upLen;
+        out.upZ = upZ / upLen;
+        out.downX = downX / downLen;
+        out.downZ = downZ / downLen;
+    }
+    // Furniture at his height in his room: the nearest one's edge. The cheese spots are hidden, and
+    // are found with the search view, so they are not felt.
+    for (const Furniture& f : m.furniture) {
+        if (f.room != nameIndex || f.row == kNoRow) continue;
+        if (f.y > floorY + kBodyHigh || f.y + std::max(f.tall, 20.0f) < floorY - 20.0f) continue;
+        const float ex = std::max(std::abs(x - f.x) - f.halfX, 0.0f), ez = std::max(std::abs(z - f.z) - f.halfZ, 0.0f);
+        if (std::hypot(ex, ez) < out.furnitureEdge) {
+            out.furnitureEdge = std::hypot(ex, ez);
+            out.furnitureX = f.x - x;
+            out.furnitureZ = f.z - z;
+        }
+    }
+    return out;
 }
 
 }  // namespace recomp::access::nav

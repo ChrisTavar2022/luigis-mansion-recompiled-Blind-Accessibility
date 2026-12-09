@@ -23,9 +23,30 @@ Screen reader support turns on by itself when NVDA or another supported screen r
 
 **Recommended:** play with the Sidestep control style. Luigi then moves and aims with the left stick alone, so you only have one stick to think about. Choose it when E. Gadd asks, or in the pause menu.
 
+### Version 0.6.0 (beta, in progress)
+
+Added in 0.6.0:
+
+- **Scanner:** hold the left shoulder button. The game pauses, and the right stick slides a finger over the room (in a hallway, over what the camera shows). The floor is a grid of tiles: bare floor ticks, open space such as a drop beyond a railing breathes, and over an object its sound plays and its name is said on each tile, with furniture's size the first time ("Table, 3 by 2 tiles"). Walls stop the finger with a thump you hear and feel, and the edge of the room gives a light chime. Flick the left stick to hear the exits and big things in that direction. Let go to carry on playing; a quick tap repeats the room hint.
+- **3-D sound:** every cue with a place is rendered in 3-D for headphones, so a sound behind you is heard behind and one upstairs above, not only left and right.
+- **DualSense haptics:** on a USB cable, all the vibration below plays as real haptics through the controller's actuators, each with its own feel, and the game's own rumble too.
+- **Vibration guide** (DualSense, Switch Pro and Switch 2 Pro controllers): walls, doorways, locked doors and things to use are felt as you walk; a double tap at a corner; the vacuum guide makes coins, treasure and objects in front of you felt as you vacuum; a buzz when a ghost is hooked, then a pull guide that is strongest when you pull straight away from it.
+- **Lock on after Go to:** a walk to a candle, burning door, plant, element source, the rocking horse, the fridge and many more ends with Luigi turned to it, so the trigger sprays or vacuums it.
+- **Mr. Luggs:** lit candles stay lit (the vacuum used to blow them out and send his fight back to the start), and his lines follow his meal.
+- **Harmless hits** no longer knock Luigi about while the matching "No damage" setting is on, as in Nana's room.
+- **Speech through Prism,** a newer screen reader library, in place of Tolk: NVDA, JAWS, Narrator and others, with braille, and a screen reader started after the game is noticed.
+- Ghost health is spoken while vacuuming, every catch is said, recorded sounds replace many plain tones, stairs say which way is up, spoken button names follow your controller, and room hints across Area 3 were rewritten.
+
+Being worked on:
+
+- Checking Mr. Luggs' fight through to its fireballs.
+- HD Rumble haptics for the Switch Pro controller, after the DualSense haptics are confirmed.
+- Cutscene audio descriptions for more scenes, and "Go to any room".
+
 ### Controls
 
 - **Left stick press:** open or close the Go to menu.
+- **Left shoulder held:** the scanner (see Version 0.6.0 above). A quick tap repeats the room hint.
 - **Both sticks pressed in:** open or close the options menu.
 - **Right stick press:** your status. The first press says your health, the next your total money, the next your room and floor, then it starts again. After 5 seconds without a press it starts from health. In menus, cutscenes and conversations it repeats the last announcement instead.
 - **A at furniture:** NVDA says what Luigi is facing, such as "Chair" or "Poster", as well as doing what A normally does.
@@ -105,7 +126,7 @@ The options menu opens on the Accessibility tab.
 - **Auto interact:** off by default. Presses A for you at chests and keys, and at doors you walk towards. It never acts on furniture.
 - **Audio cue glossary:** press an entry to hear that sound.
 
-Every sound gets faster as you get closer and pans left and right with the object, so keeping it centred walks you straight at it. Pitch gives the direction: normal when the object is straight left or right, higher when it is up or up to a side, and lower when it is down or down to a side.
+Every sound gets faster as you get closer and is placed in 3-D around you on headphones: left and right, in front or behind, above or below. Keeping it centred and in front walks you straight at it. Pitch gives the direction too: normal when the object is straight left or right, higher when it is up or up to a side, and lower when it is down or down to a side.
 
 ### What NVDA reads
 
@@ -120,8 +141,10 @@ On the file screen, NVDA says whether each file is empty, and for a saved file h
 
 - **Accessibility Mod Template** by Happy Starfish (CC BY 4.0): the guides, rules and workflow behind this mod's accessibility design. The original copies are in `docs/accessibility/template`.
 - **Luigi's Mansion Recompiled** by rob646464: the PC port this fork is built on ([original repository](https://github.com/rob646464/luigis-mansion-recompiled)).
-- **Tolk** by Davy Kager and contributors, and **NVDA's controller client** by NV Access: speech through screen readers.
+- **Prism** by Ethin Probst and contributors (Mozilla Public License 2.0, [repository](https://github.com/ethindp/prism)): speech and braille through screen readers and speech engines.
+- **Tolk** by Davy Kager and contributors, and **NVDA's controller client** by NV Access: speech through screen readers, kept as Prism's fallback.
 - **Aurora**, **lm-decomp** and **Dusklight**: see `NOTICE.md`.
+
 ### Updates
 
 Download the latest package from this repository's Releases page. When a newer version is out, NVDA says so at startup. Press both sticks in, and the update is at the top of the Accessibility tab: choose Download and install, then Install and restart. Your settings and saves are kept.

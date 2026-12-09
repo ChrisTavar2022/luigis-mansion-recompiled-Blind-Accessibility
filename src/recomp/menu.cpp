@@ -14,6 +14,7 @@
 
 #include "recomp/audio.h"
 #include "recomp/controls.h"
+#include "recomp/haptics.h"
 #include "recomp/crt.h"
 #include "recomp/dev_tools.h"
 #include "recomp/enhanced_lighting.h"
@@ -779,6 +780,16 @@ void accessibilityTab() {
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Says the name of each room as you enter it, using the names on the map, and the floor when "
                                   "it changes.");
+            sDirty |= ImGui::Checkbox("Say which way stairs go", &a.stairsSpeech);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("Stepping onto stairs says which way is up and which way down, by the left stick: up is north.");
+            sDirty |= ImGui::Checkbox("Scanner", &a.whiteCane);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("Hold the left shoulder button: the game pauses, and the right stick moves a finger over the floor of "
+                                  "the room (in a hallway, over what the camera shows). The floor is a grid of tiles: a soft tick on each "
+                                  "tile of bare floor; over something, its sound and its name on each tile, and furniture's size in tiles "
+                                  "the first time. Walls stop it with a thump; furniture does not. Resting says where in the room you "
+                                  "are. A quick tap still repeats the room hint.");
             sDirty |= ImGui::Checkbox("Announce moving platforms", &a.announcePlatforms);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Says when something starts carrying Luigi while you are not moving him, and when he is off it.");
@@ -809,12 +820,24 @@ void accessibilityTab() {
             sDirty |= ImGui::Checkbox("Water aims for you", &a.sprayAim);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Spray water with the left trigger near a plant, the Boneyard's sprout or a burning door in front of you, and the nozzle turns to it. Moving the right stick yourself takes over.");
+            sDirty |= ImGui::Checkbox("Say the vacuum's tilt", &a.nozzleTilt);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("While the vacuum or an element runs, says \"Vacuum pointing up\", \"Vacuum pointing down\" or \"Vacuum level\" when the right stick tilts the nozzle.");
             sDirty |= ImGui::Checkbox("Search view aims for you", &a.searchAim);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("Open the search view with X, and it turns to the cheese, mouse hole, telescope, crystal ball, mirror or dog house in the room, then says to press A. Moving the stick yourself takes over.");
             sDirty |= ImGui::Checkbox("Pull Bogmire's shadows to the vacuum", &a.shadowPull);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("In Bogmire's fight, a shadow in front of you drifts into the vacuum while it runs, so it is easier to catch. Turn this off for the original, harder game.");
+            sDirty |= ImGui::Checkbox("Lit candles stay lit", &a.candlesStayLit);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("A candle you have lit is never blown out by the vacuum, so Mr. Luggs' fight does not go back to his candles. The Parlor's candles, which you blow out on purpose, work as before. Turn this off for the original, harder game.");
+            sDirty |= ImGui::Checkbox("Vacuum spares Mr. Luggs' candles", &a.candleGuard);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("Only with \"Lit candles stay lit\" off. In Mr. Luggs' fight the vacuum blows out his lit candelabras, and the fight goes back to the candles. With this on, the vacuum stops with a thump while it would reach a lit candelabra, unless a ghost is on it. Turn away and it runs again.");
+            sDirty |= ImGui::Checkbox("Fireballs that touch you still count", &a.luggsVolleyKept);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("Off by default. In Mr. Luggs' fight a fireball that touches you starts his volley over, so he only tires after whole volleys dodged. With this on, a fireball that touches you counts as dodged, and he tires after five volleys either way. It still hurts as your damage settings say.");
             sDirty |= ImGui::Checkbox("Pull balls to the vacuum", &a.pullObjects);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("In boss fights, and with Nana's yarn and Slim's billiard balls, a ball in front of you drifts into the vacuum while it runs, so it is easier to pick up again if it falls. Turn this off for the original, harder game.");
@@ -848,6 +871,87 @@ void accessibilityTab() {
                 ImGui::SetTooltip("Damage that ticks away over time after something happens to Luigi does not hurt him.");
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Vibration", nullptr, envTab("Vibration"))) {
+            sDirty |= ImGui::Checkbox("Vibrate when a ghost is hooked", &a.hookRumble);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("A buzz when the vacuum hooks a ghost or a Boo. Any controller with rumble.");
+            sDirty |= ImGui::Checkbox("Vibration guides the pull", &a.pullRumble);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("While a ghost is on the vacuum, the controller rumbles to show the way to pull: full and steady when the left stick points straight away from the ghost, weaker the further off. With the stick at rest, a light tap says it is still hooked. On a DualSense the better your angle, the stronger, higher and smoother it gets, with a double click when you line up (the Vibration key below plays it). Off: a light buzz every second and a half instead. Any controller with rumble.");
+            sDirty |= ImGui::Checkbox("Vibration shows walls and doors", &a.navRumble);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("DualSense, Switch Pro and Switch 2 Pro controllers. Steady vibration against a wall, with a short break as you move along it; pulses at a doorway; a double pulse at a locked door; a fast tingle beside something you can use. Nothing in the open, and nothing while the vacuum runs.");
+            sDirty |= ImGui::Checkbox("Vibration guides the vacuum", &a.vacuumRumble);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
+                ImGui::SetTooltip("DualSense, Switch Pro and Switch 2 Pro controllers. While the vacuum runs, the coin, treasure or object it could pull in is felt: faint when it is far, strong when it is about to come in, and nothing when the nozzle points away from everything.");
+            sDirty |= ImGui::Checkbox("DualSense haptics", &a.audioHaptics);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))  // the state last: the spoken menus read tooltips, not plain text
+                ImGui::SetTooltip("A DualSense on a USB cable: all of this vibration, and the game's own rumble, play as real haptics through its two actuators, each feel with its own texture (a wall is rough, something to use tingles, bumping a wall thumps, left and right apart), instead of the rumble buzz. Off, or on Bluetooth: the rumble buzz. Now: %s.", recomp::haptics::status().c_str());
+            sDirty |= recomp::menu::SliderInt("Haptics strength", &a.hapticStrength, 0, 200, "%d%%");
+            // The vibration key (the user, 2026-12-04): what each feel means, and A plays it on the controller.
+            ImGui::Separator();
+            ImGui::TextUnformatted("Vibration key. A plays each one on your controller.");
+            {
+                namespace hx = recomp::haptics;
+                namespace ct = recomp::controls;
+                const bool real = ct::accessHaptics();
+                enum class K { Effect, Texture, PullDemo, Locked, Sides };
+                const struct {
+                    const char* label;
+                    K kind;
+                    int which;     // the effect or texture
+                    float level;   // its gain or level
+                    float low, high;
+                    u32 ms;        // the rumble fallback's length, and a texture's
+                } kKey[] = {
+                    {"Ghost hooked: a strong falling surge, on the side the ghost is on", K::Effect, int(hx::Effect::Hook), 1.0f, 1.0f, 1.0f, 450},
+                    {"Pulling a ghost: the better your angle straight away from it, the stronger the vibration. Pulling toward it is a faint, slow, rough throb; the closer you turn to straight away, the stronger, higher and smoother it gets, and lined up it is a strong smooth hum with a quick double click. It leans to the side to turn the stick toward", K::PullDemo, 0, 1.0f, 1.0f, 1.0f, 900},
+                    {"Ghost still hooked, with the left stick at rest: a light tap", K::Effect, int(hx::Effect::Tap), 0.6f, 0.35f, 0.0f, 60},
+                    {"Wall: steady, rough and grainy, on the side the wall is on, with a short break each time you move on along it", K::Texture, int(hx::Texture::Wall), 1.0f, 1.0f, 1.0f, 900},
+                    {"A corner, or the end of a wall: a quick double tap", K::Effect, int(hx::Effect::DoubleTap), 1.0f, 1.0f, 1.0f, 50},
+                    {"Doorway: soft rounded pulses", K::Effect, int(hx::Effect::Pulse), 0.9f, 0.85f, 0.85f, 150},
+                    {"Locked door: two heavy knocks, again and again", K::Locked, int(hx::Effect::Thump), 0.9f, 1.0f, 0.6f, 70},
+                    {"Something to use, such as furniture, a chest, a Toad or a person: a high double buzz, four times a second", K::Texture, int(hx::Texture::Use), 0.8f, 0.0f, 0.8f, 900},
+                    {"Vacuum guide: a whoosh and a hum when the vacuum points at something it can pull in, stronger and higher as it nears", K::Texture, int(hx::Texture::Vacuum), 0.8f, 0.8f, 0.64f, 900},
+                    {"Scanner along a wall: a light dry scratch", K::Texture, int(hx::Texture::Edge), 0.8f, 0.6f, 0.6f, 900},
+                    {"Scanner bumps a wall: a heavy thump", K::Effect, int(hx::Effect::Thump), 1.0f, 1.0f, 1.0f, 120},
+                    {"Scanner over furniture: a short wooden knock", K::Effect, int(hx::Effect::Knock), 0.7f, 0.7f, 0.0f, 60},
+                    {"Scanner onto a new tile of bare floor: a faint tick", K::Effect, int(hx::Effect::Tick), 0.8f, 0.0f, 0.5f, 30},
+                    {"Left and right: on a DualSense every feel comes from the side its source is on. This plays a tap on the left, then on the right", K::Sides, int(hx::Effect::Tap), 1.0f, 0.0f, 0.0f, 0},
+                };
+                int n = 0;
+                for (const auto& k : kKey) {
+                    char label[512];
+                    std::snprintf(label, sizeof label, "%s###vibkey%d", k.label, n++);
+                    if (!recomp::menu::Button(label)) continue;
+                    if (std::getenv("LM_ACCESS_WORLD_LOG")) std::printf("[menu] vibration sample: %s (%s)\n", k.label, real ? "haptics" : "rumble");
+                    switch (k.kind) {
+                    case K::Effect: ct::accessEffect(k.which, k.level, 0.0f, k.low, k.high, k.ms); break;
+                    case K::Texture: ct::accessFeel(k.which, k.level, k.ms, 0.0f, k.low, k.high); break;
+                    case K::PullDemo:
+                        if (real) hx::demoPull();
+                        else ct::accessRumble(1.0f, 1.0f, k.ms);
+                        break;
+                    case K::Locked:
+                        if (real) {
+                            hx::play(hx::Effect::Thump, k.level);
+                            hx::playAt(hx::Effect::Thump, k.level, 0.0f, 150);
+                        } else {
+                            ct::accessRumble(1.0f, 0.6f, k.ms);
+                        }
+                        break;
+                    case K::Sides:
+                        if (real) {
+                            hx::play(hx::Effect::Tap, 1.0f, -1.0f);
+                            hx::playAt(hx::Effect::Tap, 1.0f, 1.0f, 400);
+                        }
+                        break;
+                    }
+                }
+                if (!real) ImGui::TextUnformatted("Without a DualSense on a USB cable these play as plain rumble, without textures or sides.");
+            }
+            ImGui::EndTabItem();
+        }
         if (ImGui::BeginTabItem("Audio cues", nullptr, envTab("Audio cues"))) {
             sDirty |= ImGui::Checkbox("Object sounds", &a.objectSounds);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
@@ -860,12 +964,6 @@ void accessibilityTab() {
             sDirty |= recomp::menu::SliderInt("Audio cue volume", &a.cueVolume, 0, 200, "%d%%");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
                 ImGui::SetTooltip("All cues together. Pressing both shoulder buttons in the game turns every cue off, and again turns them back on.");
-            sDirty |= ImGui::Checkbox("Vibrate when a ghost is hooked", &a.hookRumble);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip("A buzz when the vacuum hooks a ghost or a Boo. Uses the controller's rumble setting.");
-            sDirty |= ImGui::Checkbox("Vibration guides the pull", &a.pullRumble);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                ImGui::SetTooltip("While a ghost is on the vacuum, the controller rumbles to show the way to pull: full and steady when the left stick points straight away from the ghost, weaker the further off. With the stick at rest, a light tap says it is still hooked. Off: a light buzz every second and a half instead.");
             ImGui::Separator();
             ImGui::TextUnformatted("Audio cues. A turns a cue on or off, Y plays a sample of it, and left and right change its own volume. Object sounds and Ghost sounds above turn whole groups off.");
             using recomp::access::Cue;
@@ -2172,7 +2270,8 @@ void openTreesForCheck() {
     if (idcheck::active() || click::due()) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
 }
 
-bool isOpen() { return sOpen || recomp::dev::capturesInput() || recomp::access::nav::menuOpen(); }
+// The white cane counts too: the game is held and gets no input while the player feels round the room.
+bool isOpen() { return sOpen || recomp::dev::capturesInput() || recomp::access::nav::menuOpen() || recomp::access::caneActive(); }
 bool quitRequested() { return sQuit; }
 
 void shutdown() {
@@ -2386,6 +2485,7 @@ void draw() {
     updateToast();
     refreshRateToast();
     startHint();
+    recomp::access::caneFrame(!sOpen);
     recomp::access::nav::drawMenu();
     if (!sOpen) return;
     // Default 680 x 400 and at least 520 x 300 at 100%, scaled with the menu size and kept on the

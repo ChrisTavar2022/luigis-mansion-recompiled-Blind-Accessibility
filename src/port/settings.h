@@ -385,10 +385,14 @@ struct AccessibilitySettings {
     bool shadowPull = true;
     bool pullObjects = true;  // in fights, a ball in front of the running vacuum drifts into it
     bool searchAim = true;
+    bool nozzleTilt = true;  // says when the vacuum's nozzle turns to point up, level or down
     bool aimLock = true;  // a Go to walk to a candle, burning door, plant or the like ends turned to it, locked on
     bool sprayAim = true;  // spraying water turns the nozzle to the plant, sprout or burning door in front  // the search view turns to the cheese, mouse hole, telescope, crystal ball or mirror in the room  // Bogmire's shadows in front of the running vacuum drift into it
     bool bossLock = true;        // with the vacuum on, the nozzle turns to the boss or its ball, and a throw goes at the boss
     bool bossSpeech = true;  // says what is happening in a boss fight
+    bool candlesStayLit = true;  // a lit candle flame is never blown out by the vacuum (the Parlor's excepted)
+    bool candleGuard = true;  // in Mr. Luggs' fight the vacuum stops before it would blow out a lit candelabra
+    bool luggsVolleyKept = false;  // a fireball touching Luigi no longer starts Mr. Luggs' volley over (a shortcut, off by default)
     bool cueGhostLit = true;
     bool cueGhostHooked = true;
     int cueVolume = 100;  // percent of the normal level, 0 to 200
@@ -399,6 +403,12 @@ struct AccessibilitySettings {
     bool hookRumble = true;  // a short buzz when the vacuum hooks a ghost or a Boo
     bool pullRumble = true;   // while a ghost is on the vacuum, rumble guides the pull: strongest pulling straight away
     bool ghostHealth = true;  // the health of a ghost or boss on the vacuum, said as it falls
+    bool navRumble = true;    // DualSense, Switch Pro and Switch 2 Pro controllers: vibration for walls, doorways, locked doors and things to use
+    bool stairsSpeech = true; // stepping onto stairs says which way is up and which down
+    bool whiteCane = true;    // hold the left shoulder: the game pauses and the right stick feels round the room
+    bool vacuumRumble = true; // the same controllers: while the vacuum runs, how near the thing it could pull in is
+    bool audioHaptics = true; // a DualSense on USB: the accessibility vibration as real haptics through its actuators
+    int hapticStrength = 100; // percent, 0 to 200
     bool cueSceneStart = true;
     bool cueSceneEnd = true;
     bool cueDialogueEnd = true;

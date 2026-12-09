@@ -1,7 +1,8 @@
 // Screen reader support (docs/accessibility/README.md).
 //
-// Speech: one thread owns Tolk, because a guest or render thread must never wait for the screen
-// reader. say() only queues.
+// Speech: one thread owns the screen reader library, because a guest or render thread must never wait
+// for the screen reader. say() only queues. The library is Prism (extern/prism/README.md, since
+// 2026-12-01), with Tolk as the fallback when prism.dll is missing or will not start.
 //
 // Menus: ImGui's gamepad navigation moves the focus, and everything else is read back from ImGui
 // itself, so a new option needs no accessibility code. ImGui's log (the text every widget draws,
@@ -39,7 +40,9 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -48,6 +51,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <objbase.h>
+// Prism's types only: prism.dll is loaded at run time (no import library), so the declarations are
+// plain ones.
+#define PRISM_STATIC
+#include <prism.h>
 #endif
 
 extern void (*lmImguiItemAdd)(ImGuiContext* ctx, ImGuiID id);
@@ -111,6 +119,67 @@ bool loadTolk(Tolk& t) {
     return true;
 }
 
+// Prism (extern/prism): the best output there is, the running screen reader first, chosen again when
+// Prism says what is available has changed or the chosen one stops answering (its manual: a first
+// choice must not be treated as permanent).
+struct Prism {
+    decltype(&prism_config_init) configInit = nullptr;
+    decltype(&prism_init) init = nullptr;
+    decltype(&prism_registry_create_best) createBest = nullptr;
+    decltype(&prism_backend_free) free = nullptr;
+    decltype(&prism_backend_name) name = nullptr;
+    decltype(&prism_backend_get_features) features = nullptr;
+    decltype(&prism_backend_output) output = nullptr;
+    decltype(&prism_backend_speak) speak = nullptr;
+    decltype(&prism_version_string) version = nullptr;
+    PrismContext* ctx = nullptr;
+    PrismBackend* backend = nullptr;
+    bool screenReader = false;
+    std::string backendName;
+};
+std::atomic<bool> sPrismReselect{false};
+
+void PRISM_CALL prismAvailability(void*, PrismBackendId, const char* name, bool available) {
+    std::printf("[access] Prism: %s %s\n", name ? name : "?", available ? "available" : "gone");
+    sPrismReselect = true;  // the manual: callbacks only record that a choice is due
+}
+void PRISM_CALL prismBaseline(void*) { sPrismReselect = true; }
+
+bool loadPrism(Prism& p) {
+    HMODULE dll = LoadLibraryW(L"prism.dll");
+    if (!dll) {
+        std::printf("[access] prism.dll not found next to the program\n");
+        return false;
+    }
+    const auto get = [&](auto& fn, const char* sym) { fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(reinterpret_cast<void*>(GetProcAddress(dll, sym))); return fn != nullptr; };
+    if (!get(p.configInit, "prism_config_init") || !get(p.init, "prism_init") || !get(p.createBest, "prism_registry_create_best") ||
+        !get(p.free, "prism_backend_free") || !get(p.name, "prism_backend_name") || !get(p.features, "prism_backend_get_features") ||
+        !get(p.output, "prism_backend_output") || !get(p.speak, "prism_backend_speak") || !get(p.version, "prism_version_string")) {
+        std::printf("[access] prism.dll lacks a function\n");
+        return false;
+    }
+    PrismConfig cfg = p.configInit();
+    cfg.availability_callback = prismAvailability;
+    cfg.availability_baseline_callback = prismBaseline;
+    p.ctx = p.init(&cfg);
+    if (!p.ctx) {
+        std::printf("[access] Prism %s did not start\n", p.version());
+        return false;
+    }
+    return true;
+}
+
+// (Re)chooses the output. The name, and whether it is a screen reader, go to the log.
+void choosePrism(Prism& p) {
+    if (p.backend) p.free(p.backend);
+    p.backend = p.createBest(p.ctx);
+    p.screenReader = p.backend && (p.features(p.backend) & PRISM_BACKEND_IS_SCREEN_READER) != 0;
+    const char* n = p.backend ? p.name(p.backend) : nullptr;
+    p.backendName = n ? n : "";
+    std::printf("[access] Prism %s chose %s%s\n", p.version(), p.backend ? p.backendName.c_str() : "nothing (no screen reader or speech engine)",
+                p.backend ? (p.screenReader ? ", a screen reader" : ", a speech engine") : "");
+}
+
 std::wstring wide(const std::string& s) {
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
     std::wstring w(size_t(n), L'\0');
@@ -121,13 +190,31 @@ std::wstring wide(const std::string& s) {
 
 void speechThread() {
 #ifdef _WIN32
+    // COM for the speech engines Prism and Tolk use (SAPI, OneCore, UIA); this thread only waits on its
+    // queue, so the multithreaded apartment.
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    // LM_ACCESS_SPEECH=tolk|prism picks the library (test aid). LM_ACCESS_PRISM_PROBE=1 starts Prism and
+    // logs what it chose even in a silent run, without speaking.
+    const char* lib = std::getenv("LM_ACCESS_SPEECH");
+    const bool speak = envMode() != Env::Silent && envMode() != Env::Off;
+    const bool probe = !speak && std::getenv("LM_ACCESS_PRISM_PROBE") && envMode() != Env::Off;
+    Prism prism{};
     Tolk tolk{};
-    const bool speak = envMode() != Env::Silent && envMode() != Env::Off && loadTolk(tolk);
-    if (speak) {
+    bool usePrism = false, useTolk = false;
+    if ((speak || probe) && !(lib && std::strcmp(lib, "tolk") == 0) && loadPrism(prism)) {
+        usePrism = true;
+        choosePrism(prism);
+        sPrismReselect = false;
+        sDetected = prism.screenReader;
+        std::printf("[access] screen reader: %s\n", prism.screenReader ? prism.backendName.c_str() : "none");
+    }
+    if (speak && !usePrism && !(lib && std::strcmp(lib, "prism") == 0) && loadTolk(tolk)) {
+        useTolk = true;
         const wchar_t* name = tolk.detect();
         sDetected = name != nullptr;
-        std::printf("[access] screen reader: %ls\n", name ? name : L"none");
+        std::printf("[access] screen reader: %ls (Tolk)\n", name ? name : L"none");
     }
+    if (!speak) usePrism = false;  // the probe only looks
 #endif
     auto& q = queue();
     {
@@ -145,7 +232,26 @@ void speechThread() {
             q.items.pop_front();
         }
 #ifdef _WIN32
-        if (speak) {
+        if (usePrism) {
+            if (sPrismReselect.exchange(false)) {
+                choosePrism(prism);
+                // A screen reader started after the game: on Auto, accessibility comes on now (never
+                // off again here: a screen reader restarting must not switch the game's speech off).
+                if (prism.screenReader) sDetected = true;
+            }
+            // A speech engine (no screen reader running) only with the setting On, as Tolk's SAPI was.
+            const auto send = [&]() -> PrismError {
+                if (!prism.backend || (!prism.screenReader && !sTrySapi)) return PRISM_OK;
+                return prism.screenReader ? prism.output(prism.backend, item.first.c_str(), item.second)
+                                          : prism.speak(prism.backend, item.first.c_str(), item.second);
+            };
+            PrismError err = send();
+            if (err == PRISM_ERROR_BACKEND_NOT_AVAILABLE || err == PRISM_ERROR_NOT_INITIALIZED || err == PRISM_ERROR_BACKEND_ENTERED_UNDEFINED_STATE) {
+                choosePrism(prism);  // the screen reader closed or changed: once more with the new choice
+                err = send();
+            }
+            if (err != PRISM_OK) std::printf("[access] Prism could not speak (error %d)\n", int(err));
+        } else if (useTolk) {
             if (sapi != sTrySapi) {
                 sapi = sTrySapi;
                 tolk.trySapi(sapi);
@@ -415,8 +521,12 @@ std::string padWords(const std::string& text) {
     return out;
 }
 
+std::atomic<int> sSaidCount{0};
+int saidCount() { return sSaidCount; }
+
 void say(const std::string& original, bool interrupt) {
     if (!sActive || original.empty()) return;
+    sSaidCount++;
     const std::string text = padWords(original);
     {
         std::lock_guard lk(sLastM);
@@ -445,6 +555,14 @@ std::atomic<bool> sCuesMuted{false}, sBumperL{false}, sBumperR{false}, sChordSwa
 
 bool cuesMuted() { return sCuesMuted; }
 
+std::atomic<bool> sLeftChorded{false};
+std::atomic<std::uint64_t> sLeftDownAt{0};
+bool leftShoulderHeld(std::uint64_t& sinceMs) {
+    if (!sBumperL || sBumperR || sLeftChorded) return false;
+    sinceMs = sLeftDownAt;
+    return true;
+}
+
 void filterChord(std::uint16_t& button) {
     static int sHeld = 0;
     const bool l = sBumperL, r = sBumperR;
@@ -471,11 +589,14 @@ bool handleEvent(const SDL_Event& ev, bool goToAllowed) {
     if ((ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) &&
         (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) {
         const bool down = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
-        // A left bumper let go with no right one joining it: repeat the room's hint.
-        static bool sLeftChorded = false;
-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && down) sLeftChorded = sBumperR;
+        // A left bumper let go with no right one joining it: repeat the room's hint, unless it was held
+        // for the white cane (caneRelease).
+        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && down) {
+            sLeftChorded = sBumperR.load();
+            sLeftDownAt = SDL_GetTicks();
+        }
         if (down && (sBumperL || ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) && (sBumperR || ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) sLeftChorded = true;
-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && !down && !sLeftChorded) requestHintRepeat();
+        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && !down && !caneRelease() && !sLeftChorded) requestHintRepeat();
         (ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? sBumperL : sBumperR) = down;
         if (down && sBumperL && sBumperR && !sChordSwallow) {
             sChordSwallow = true;
